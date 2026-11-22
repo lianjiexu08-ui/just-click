@@ -120,6 +120,7 @@ async function validateManifest() {
     'lib/shadow.js',
     'lib/frames.js',
     'lib/learner.js',
+    'lib/preview.js',
     'content/content.js'
   ];
   const actualOrder = scripts.map((s) => s.replace(/^\/+/, ''));

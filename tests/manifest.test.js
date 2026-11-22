@@ -58,6 +58,7 @@ test('content script 存在且加载顺序正确', () => {
     'lib/shadow.js',
     'lib/frames.js',
     'lib/learner.js',
+    'lib/preview.js',
     'content/content.js'
   ];
   assert.deepEqual(

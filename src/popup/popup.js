@@ -49,7 +49,18 @@
     unmatchedTitle: document.getElementById('unmatched-title'),
     unmatchedList: document.getElementById('unmatched-list'),
     copyReport: document.getElementById('copy-report'),
-    copyStatus: document.getElementById('copy-status')
+    copyStatus: document.getElementById('copy-status'),
+
+    // 迭代 7：填充预览 + 成功率
+    previewPanel: document.getElementById('preview-panel'),
+    previewList: document.getElementById('preview-list'),
+    previewConfirm: document.getElementById('preview-confirm'),
+    previewCancel: document.getElementById('preview-cancel'),
+    reportRate: document.getElementById('report-rate'),
+
+    // 迭代 8：开放问题 AI 起草
+    oqPanel: document.getElementById('oq-panel'),
+    oqList: document.getElementById('oq-list')
   };
 
   var resume = null;
@@ -60,6 +71,9 @@
   var lastReport = null;
   var activeTabId = null;
   var activeUrl = '';
+  var appSettings = { previewBeforeFill: false };
+  var previewRows = [];
+  var oqItems = [];
 
   /* ---------------------------------------------------------------- 小工具 */
 
@@ -160,6 +174,7 @@
     'lib/shadow.js',
     'lib/frames.js',
     'lib/learner.js',
+    'lib/preview.js',
     'content/content.js'
   ];
 
@@ -301,7 +316,7 @@
       if (item.shadow) {
         var badge = document.createElement('span');
         badge.className = 'ri-tag';
-        badge.textContent = ' shadow';
+        badge.textContent = 'shadow';
         li.appendChild(badge);
       }
       els.filledList.appendChild(li);
@@ -605,6 +620,141 @@
     return map;
   }
 
+  /**
+   * 逐 frame 发送 JC_FILL 并合并结果；extra 可带 {dryRun:true} / {excludeKeys:[...]}。
+   * 单个 frame 失败只标 failed，不影响其它 frame。
+   */
+  async function fillAcrossFrames(tab, extra) {
+    var rulesBag = await window.JC.getRules();
+    var targets = await frameTargets(tab.id);
+    var results = [];
+    var ruleHits = [];
+    var shadowTotal = 0;
+
+    for (var i = 0; i < targets.length; i++) {
+      var message = {
+        type: 'JC_FILL',
+        resume: resume,
+        rules: rulesBag.fieldRules || [],
+        url: tab.url
+      };
+      if (extra) {
+        for (var k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) message[k] = extra[k];
+        }
+      }
+      var res = await sendToFrame(tab.id, targets[i].frameId, message);
+      results.push({ frameId: targets[i].frameId, url: targets[i].url, result: res });
+      if (res && Array.isArray(res.ruleHits)) {
+        for (var h = 0; h < res.ruleHits.length; h++) {
+          if (ruleHits.indexOf(res.ruleHits[h]) === -1) ruleHits.push(res.ruleHits[h]);
+        }
+      }
+      if (res && typeof res.shadowFields === 'number' && isFinite(res.shadowFields)) {
+        shadowTotal += res.shadowFields;
+      }
+    }
+
+    var merged = window.JC.mergeFrameResults(results, {});
+    return { merged: merged, ruleHits: ruleHits, shadowTotal: shadowTotal };
+  }
+
+  /** 真实填充完成后的公共收尾：报告 + 命中计数 + 本地度量 + pending + 开放问题扫描 */
+  async function finishFill(tab, pack) {
+    var merged = pack.merged;
+    var okFrames = merged.frames.filter(function (frame) {
+      return frame.ok;
+    });
+    if (!okFrames.length) {
+      showResult('error', '填充失败', '所有 frame 都没有响应，请刷新页面后重试。');
+      return;
+    }
+
+    // popup 负责落盘命中计数，content script 不直接碰存储
+    if (pack.ruleHits.length) {
+      try {
+        await window.JC.bumpRuleHits(pack.ruleHits);
+      } catch (e) {
+        /* 计数失败不影响本次填充结果 */
+      }
+    }
+
+    var report = window.JC.buildReportFromPlan(merged, buildResumeValueMap(), {
+      url: tab.url,
+      scanned: merged.scanned
+    });
+    renderReport(report);
+
+    var frameText = '扫描 ' + merged.frames.length + ' 个 frame';
+    if (merged.empty) {
+      showResult('error', '未发现可填字段', frameText + '（主页面 + iframe），没有找到可见可填的输入框。');
+    } else {
+      showResult(
+        'ok',
+        '已填 ' + report.counts.filled + ' 项 · ' + frameText,
+        report.counts.missing || report.counts.unmatched
+          ? '待填 ' + report.counts.missing + ' 项、未匹配 ' + report.counts.unmatched + ' 项，见下方报告。'
+          : '简历里的字段这一页都填上了。'
+      );
+    }
+
+    var host = hostOf(tab.url);
+
+    // 迭代 7：本地度量（只计数、不含任何字段值；失败静默，绝不影响填充主流程）
+    try {
+      await window.JC.appendStats({
+        host: host,
+        filled: report.counts.filled,
+        missing: report.counts.missing,
+        notFound: report.counts.unmatched,
+        frames: merged.frames.length,
+        shadowFields: pack.shadowTotal
+      });
+    } catch (e) {
+      /* 度量失败静默 */
+    }
+    renderRateLine(host);
+
+    // 没当场补的待填项挂到 pendingItems，跨页面/跨会话携带
+    if (report.missing.length) {
+      await window.JC.addPendingItems(
+        report.missing.map(function (item) {
+          return { key: item.key, label: item.label, host: host, source: 'fill-report' };
+        }),
+        { host: host, url: tab.url }
+      );
+      await refreshPending();
+    }
+
+    // 迭代 8：填充完成后扫一遍开放问题，有就给「AI 起草」入口
+    if (!merged.empty) {
+      scanOpenQuestions(tab).catch(function () {
+        /* 扫描失败只是没有这个入口，不影响填充结果 */
+      });
+    }
+  }
+
+  /** 迭代 7：报告底部的站点历史成功率行 */
+  async function renderRateLine(host) {
+    if (!els.reportRate || typeof window.JC.loadStats !== 'function') return;
+    try {
+      var bag = await window.JC.loadStats();
+      var rate = window.JC.rateForHost(bag.entries, host);
+      if (!rate.count) {
+        els.reportRate.hidden = false;
+        els.reportRate.textContent = '该站点是第一次填充（历史成功率将在累计后显示）';
+        return;
+      }
+      els.reportRate.hidden = false;
+      els.reportRate.textContent =
+        rate.successRate === null
+          ? '该站点历史填充 ' + rate.count + ' 次（页面没有可匹配字段，暂无法计算成功率）'
+          : '该站点历史成功率 ' + Math.round(rate.successRate * 100) + '%（' + rate.count + ' 次填充，含本次）';
+    } catch (e) {
+      els.reportRate.hidden = true;
+    }
+  }
+
   async function handleFill() {
     if (busy) return;
     if (!window.JC.hasAnyData(resume)) {
@@ -620,80 +770,302 @@
       var tab = await prepareTab();
       if (!tab) return;
 
-      var rulesBag = await window.JC.getRules();
-      var targets = await frameTargets(tab.id);
-      var results = [];
-      var ruleHits = [];
-
-      // 逐 frame 发送，单个 frame 失败只标 failed，不影响其它 frame
-      for (var i = 0; i < targets.length; i++) {
-        var res = await sendToFrame(tab.id, targets[i].frameId, {
-          type: 'JC_FILL',
-          resume: resume,
-          rules: rulesBag.fieldRules || [],
-          url: tab.url
-        });
-        results.push({ frameId: targets[i].frameId, url: targets[i].url, result: res });
-        if (res && Array.isArray(res.ruleHits)) {
-          for (var h = 0; h < res.ruleHits.length; h++) {
-            if (ruleHits.indexOf(res.ruleHits[h]) === -1) ruleHits.push(res.ruleHits[h]);
-          }
+      // 迭代 7：开了「填充前先预览」就先干跑，计划渲染成可勾选的表，确认后才写值
+      if (appSettings.previewBeforeFill) {
+        var dry = await fillAcrossFrames(tab, { dryRun: true });
+        var rows = window.JC.buildPreviewRows(dry.merged.assignments);
+        if (!rows.length) {
+          showResult(
+            'error',
+            '预览为空',
+            '扫描 ' + dry.merged.frames.length + ' 个 frame，引擎没有匹配到任何可填字段。'
+          );
+          return;
         }
-      }
-
-      var merged = window.JC.mergeFrameResults(results, {});
-      var okFrames = merged.frames.filter(function (frame) {
-        return frame.ok;
-      });
-      if (!okFrames.length) {
-        showResult('error', '填充失败', '所有 frame 都没有响应，请刷新页面后重试。');
+        previewRows = rows;
+        renderPreviewPanel(rows, dry.merged);
+        showResult('ok', '预览就绪：将填 ' + rows.length + ' 项', '取消勾选可跳过单项，点「确认填充」才写入页面。');
         return;
       }
 
-      // popup 负责落盘命中计数，content script 不直接碰存储
-      if (ruleHits.length) {
-        try {
-          await window.JC.bumpRuleHits(ruleHits);
-        } catch (e) {
-          /* 计数失败不影响本次填充结果 */
-        }
-      }
-
-      var report = window.JC.buildReportFromPlan(merged, buildResumeValueMap(), {
-        url: tab.url,
-        scanned: merged.scanned
-      });
-      renderReport(report);
-
-      var frameText = '扫描 ' + merged.frames.length + ' 个 frame';
-      if (merged.empty) {
-        showResult('error', '未发现可填字段', frameText + '（主页面 + iframe），没有找到可见可填的输入框。');
-      } else {
-        showResult(
-          'ok',
-          '已填 ' + report.counts.filled + ' 项 · ' + frameText,
-          report.counts.missing || report.counts.unmatched
-            ? '待填 ' + report.counts.missing + ' 项、未匹配 ' + report.counts.unmatched + ' 项，见下方报告。'
-            : '简历里的字段这一页都填上了。'
-        );
-      }
-
-      // 没当场补的待填项挂到 pendingItems，跨页面/跨会话携带
-      if (report.missing.length) {
-        var host = hostOf(tab.url);
-        await window.JC.addPendingItems(
-          report.missing.map(function (item) {
-            return { key: item.key, label: item.label, host: host, source: 'fill-report' };
-          }),
-          { host: host, url: tab.url }
-        );
-        await refreshPending();
-      }
+      var pack = await fillAcrossFrames(tab, null);
+      await finishFill(tab, pack);
     } catch (e) {
       showResult('error', '出错了', String((e && e.message) || e));
     } finally {
       busy = false;
       renderProfile();
+    }
+  }
+
+  /* ------------------------------------------------------------ 填充预览（迭代 7） */
+
+  function hidePreview() {
+    previewRows = [];
+    els.previewPanel.hidden = true;
+    els.previewList.innerHTML = '';
+  }
+
+  function renderPreviewPanel(rows, merged) {
+    els.previewList.innerHTML = '';
+    var frameCount = merged && Array.isArray(merged.frames) ? merged.frames.length : 0;
+    var head = els.previewPanel.querySelector('.preview-sub');
+    if (head && frameCount) {
+      head.textContent = '扫描 ' + frameCount + ' 个 frame；取消勾选不想填的项，确认后才写入页面（不会提交表单）';
+    }
+    rows.forEach(function (row) {
+      var item = document.createElement('label');
+      item.className = 'preview-row';
+
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = row.checked;
+      box.setAttribute('data-preview-key', row.key);
+      item.appendChild(box);
+
+      var text = document.createElement('span');
+      text.className = 'pr-text';
+      text.textContent = row.label + ' = ' + (row.display || row.value || '（空）');
+      item.appendChild(text);
+
+      if (row.shadow) {
+        var badge = document.createElement('span');
+        badge.className = 'ri-tag';
+        badge.textContent = 'shadow';
+        item.appendChild(badge);
+      }
+      els.previewList.appendChild(item);
+    });
+    els.previewPanel.hidden = false;
+  }
+
+  /** 从 DOM 读勾选状态回写 previewRows，再算 excludeKeys */
+  function syncPreviewChecks() {
+    var boxes = els.previewList.querySelectorAll('input[data-preview-key]');
+    var state = {};
+    for (var i = 0; i < boxes.length; i++) {
+      state[boxes[i].getAttribute('data-preview-key')] = boxes[i].checked;
+    }
+    previewRows.forEach(function (row) {
+      if (typeof state[row.key] === 'boolean') row.checked = state[row.key];
+    });
+  }
+
+  async function confirmPreview() {
+    if (busy) return;
+    busy = true;
+    els.previewConfirm.disabled = true;
+    try {
+      var tab = await currentTab();
+      if (!tab || !tab.id) {
+        showResult('error', '拿不到当前标签页', '请回到目标页面后重试。');
+        return;
+      }
+      activeTabId = tab.id;
+      activeUrl = tab.url || activeUrl;
+      syncPreviewChecks();
+      var excludeKeys = window.JC.excludedKeysFromRows(previewRows);
+      var pack = await fillAcrossFrames(tab, { excludeKeys: excludeKeys });
+      hidePreview();
+      await finishFill(tab, pack);
+    } catch (e) {
+      showResult('error', '出错了', String((e && e.message) || e));
+    } finally {
+      busy = false;
+      els.previewConfirm.disabled = false;
+      renderProfile();
+    }
+  }
+
+  /* -------------------------------------------------------- 开放问题 AI 起草（迭代 8） */
+
+  /** 简历快照：label + value 列表，给起草提示词用（只带已有值的字段） */
+  function resumeSnapshot() {
+    var keys = fieldKeys();
+    var out = [];
+    for (var i = 0; i < keys.length; i++) {
+      var value = window.JC.resolveValue(resume, keys[i]);
+      if (value) out.push({ label: fieldLabel(keys[i]), value: value });
+    }
+    return out;
+  }
+
+  async function scanOpenQuestions(tab) {
+    var targets = await frameTargets(tab.id);
+    var tagged = [];
+    for (var i = 0; i < targets.length; i++) {
+      var res = await sendToFrame(tab.id, targets[i].frameId, { type: 'JC_SCAN_FIELDS' });
+      if (!res || !res.ok || !Array.isArray(res.entries) || !res.entries.length) continue;
+      var label = window.JC.frameLabel(res.frameUrl || res.url || targets[i].url);
+      var entries = window.JC.tagEntriesWithFrame(res.entries, label);
+      for (var j = 0; j < entries.length; j++) {
+        entries[j].frameId = targets[i].frameId;
+        tagged.push(entries[j]);
+      }
+    }
+    oqItems = window.JC.detectOpenQuestions(tagged);
+    renderOpenQuestions();
+  }
+
+  function renderOpenQuestions() {
+    els.oqList.innerHTML = '';
+    els.oqPanel.hidden = oqItems.length === 0;
+    oqItems.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'oq-row';
+
+      var head = document.createElement('div');
+      head.className = 'oq-row-head';
+      var q = document.createElement('span');
+      q.className = 'oq-question';
+      q.textContent = (item.frameLabel ? item.frameLabel + ' · ' : '') + item.question;
+      head.appendChild(q);
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'secondary small';
+      btn.textContent = 'AI 起草';
+      head.appendChild(btn);
+      row.appendChild(head);
+
+      var status = document.createElement('span');
+      status.className = 'oq-status';
+      row.appendChild(status);
+
+      var body = document.createElement('div');
+      body.className = 'oq-body';
+      row.appendChild(body);
+
+      btn.addEventListener('click', function () {
+        draftOpenQuestion(item, { btn: btn, status: status, body: body });
+      });
+
+      els.oqList.appendChild(row);
+    });
+  }
+
+  /** 起草：BYOK 配置检查 → 拼提示词 → callChat → 放进可编辑 textarea 等人检查 */
+  async function draftOpenQuestion(item, ui) {
+    ui.btn.disabled = true;
+    ui.status.textContent = '起草中…';
+    try {
+      var settingsBag = await window.JC.loadAiSettings();
+      if (!settingsBag.configured) {
+        ui.status.textContent = '先在「编辑简历 → AI 简历导入」里配置接口地址 + API Key';
+        return;
+      }
+      var s = settingsBag.settings;
+      var prompt = window.JC.buildAnswerPrompt(item.question, resumeSnapshot());
+      var result = await window.JC.callChat({
+        baseURL: s.baseURL,
+        apiKey: s.apiKey,
+        model: s.model,
+        messages: prompt.messages,
+        responseFormat: false,
+        maxTokens: 800
+      });
+      if (!result.ok) {
+        ui.status.textContent = result.message || '起草失败，请稍后重试';
+        return;
+      }
+      var parsed = window.JC.parseAnswer(result.content);
+      if (!parsed.ok) {
+        ui.status.textContent = 'AI 返回了空内容，请重试';
+        return;
+      }
+      ui.status.textContent = '';
+      showDraftEditor(item, ui, parsed.text);
+    } catch (e) {
+      ui.status.textContent = String((e && e.message) || e);
+    } finally {
+      ui.btn.disabled = false;
+    }
+  }
+
+  /** 人检查环节：草稿进可编辑 textarea，点「填入」才写页面 */
+  function showDraftEditor(item, ui, draft) {
+    ui.body.innerHTML = '';
+
+    var area = document.createElement('textarea');
+    area.className = 'oq-draft';
+    area.rows = 6;
+    area.value = draft;
+    ui.body.appendChild(area);
+
+    var actions = document.createElement('div');
+    actions.className = 'oq-actions';
+
+    var fillBtn = document.createElement('button');
+    fillBtn.type = 'button';
+    fillBtn.className = 'primary small';
+    fillBtn.textContent = '填入此框';
+    actions.appendChild(fillBtn);
+
+    var redraft = document.createElement('button');
+    redraft.type = 'button';
+    redraft.className = 'link tiny';
+    redraft.textContent = '重新起草';
+    actions.appendChild(redraft);
+
+    var discard = document.createElement('button');
+    discard.type = 'button';
+    discard.className = 'link tiny';
+    discard.textContent = '放弃';
+    actions.appendChild(discard);
+
+    ui.body.appendChild(actions);
+
+    fillBtn.addEventListener('click', function () {
+      fillOpenQuestion(item, area.value, ui, fillBtn);
+    });
+    redraft.addEventListener('click', function () {
+      ui.body.innerHTML = '';
+      draftOpenQuestion(item, ui);
+    });
+    discard.addEventListener('click', function () {
+      ui.body.innerHTML = '';
+      ui.status.textContent = '已放弃，未写入页面。';
+    });
+  }
+
+  /** 填入：只走 JC_FILL_ONE 写值，不提交表单 */
+  async function fillOpenQuestion(item, value, ui, fillBtn) {
+    var text = typeof value === 'string' ? value.trim() : '';
+    if (!text) {
+      ui.status.textContent = '内容是空的，没有写入。';
+      return;
+    }
+    if (!activeTabId) {
+      var tab = await currentTab();
+      if (tab && tab.id) {
+        activeTabId = tab.id;
+        activeUrl = tab.url || activeUrl;
+      }
+    }
+    if (!activeTabId) {
+      ui.status.textContent = '没有可填充的标签页。';
+      return;
+    }
+    fillBtn.disabled = true;
+    ui.status.textContent = '填入中…';
+    try {
+      var res = await sendToFrame(activeTabId, item.frameId || 0, {
+        type: 'JC_FILL_ONE',
+        key: 'open_question',
+        value: text,
+        label: item.question.slice(0, 40),
+        selector: item.selector
+      });
+      if (res && res.ok) {
+        ui.body.innerHTML = '';
+        ui.status.textContent = '已填入 ✓（只写值，未提交表单）';
+      } else {
+        ui.status.textContent = '填入失败：' + ((res && res.error) || '页面上找不到这个框，可刷新后重试');
+      }
+    } catch (e) {
+      ui.status.textContent = String((e && e.message) || e);
+    } finally {
+      fillBtn.disabled = false;
     }
   }
 
@@ -869,6 +1241,14 @@
   async function boot() {
     resume = await window.JC.getResume();
     renderProfile();
+    if (typeof window.JC.loadSettings === 'function') {
+      try {
+        var settingsBag = await window.JC.loadSettings();
+        appSettings = settingsBag.settings || appSettings;
+      } catch (e) {
+        /* 读取失败就保持默认（不预览直接填） */
+      }
+    }
     await refreshPending();
     window.JC.onResumeChanged(function (next) {
       resume = next;
@@ -883,6 +1263,11 @@
     els.learnPanel.hidden = true;
   });
   els.copyReport.addEventListener('click', copyReport);
+  els.previewConfirm.addEventListener('click', confirmPreview);
+  els.previewCancel.addEventListener('click', function () {
+    hidePreview();
+    showResult('ok', '已取消预览', '页面没有被写入任何内容。');
+  });
   els.pendingToggle.addEventListener('click', function () {
     var hidden = els.pendingList.hidden;
     els.pendingList.hidden = !hidden;

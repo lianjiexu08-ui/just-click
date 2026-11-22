@@ -125,6 +125,33 @@
       </section>
 
       <section class="card">
+        <h2>填充偏好</h2>
+        <label class="check">
+          <input id="preview-before-fill" type="checkbox" />
+          <span>填充前先预览（干跑出填充计划，逐项确认后才写入页面）</span>
+        </label>
+        <p class="section-hint">
+          默认关闭，点一下就填。担心规则误填时打开：先看到「将填什么」，可逐项取消勾选，确认后才真正写入，且永远不会提交表单。
+        </p>
+        <p id="prefs-status" class="status" role="status"></p>
+      </section>
+
+      <section class="card">
+        <h2>填充统计</h2>
+        <p class="section-hint">
+          每次填充只在本机记录一条计数（时间、站点、已填/待填/未匹配个数），<strong>不含任何字段值</strong>，不联网。
+          用来观察规则在哪些站点灵、哪些站点不灵。
+        </p>
+        <div id="stats-body" class="stats-body"></div>
+        <div class="actions">
+          <button id="stats-export" class="ghost" type="button">导出统计 JSON</button>
+          <button id="stats-clear" class="danger" type="button">清空统计</button>
+          <button id="stats-refresh" class="ghost" type="button">刷新</button>
+        </div>
+        <p id="stats-status" class="status" role="status"></p>
+      </section>
+
+      <section class="card">
         <h2>待填清单</h2>
         <p class="section-hint">
           填充时「表单认出来了、但简历里没值」的项会留在这里，跨页面、跨会话都在；补上或忽略后自动消失。
@@ -161,6 +188,8 @@
     <script src="../lib/ai-client.js"></script>
     <script src="../lib/ai-settings.js"></script>
     <script src="../lib/pdf-text.js"></script>
+    <script src="../lib/settings.js"></script>
+    <script src="../lib/stats.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

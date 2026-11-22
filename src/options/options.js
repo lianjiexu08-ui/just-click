@@ -45,7 +45,14 @@
     aiPreviewBody: document.getElementById('ai-preview-body'),
     aiPreviewCount: document.getElementById('ai-preview-count'),
     aiApply: document.getElementById('ai-apply'),
-    aiCancel: document.getElementById('ai-cancel')
+    aiCancel: document.getElementById('ai-cancel'),
+    previewBeforeFill: document.getElementById('preview-before-fill'),
+    prefsStatus: document.getElementById('prefs-status'),
+    statsBody: document.getElementById('stats-body'),
+    statsExport: document.getElementById('stats-export'),
+    statsClear: document.getElementById('stats-clear'),
+    statsRefresh: document.getElementById('stats-refresh'),
+    statsStatus: document.getElementById('stats-status')
   };
 
   var model = null;
@@ -1140,9 +1147,111 @@
   els.reloadRulesBtn.addEventListener('click', loadRules);
   initAiEvents();
 
+  /* ------------------------------------------------------------ 填充偏好 + 统计（迭代 7） */
+
+  async function loadPrefs() {
+    if (typeof window.JC.loadSettings !== 'function') return;
+    var bag = await window.JC.loadSettings();
+    els.previewBeforeFill.checked = bag.settings.previewBeforeFill === true;
+  }
+
+  async function savePrefs() {
+    var saved = await window.JC.saveSettings({ previewBeforeFill: els.previewBeforeFill.checked });
+    els.prefsStatus.textContent = saved.ok ? '已保存 ✓' : '保存失败：' + (saved.error || '');
+    setTimeout(function () {
+      els.prefsStatus.textContent = '';
+    }, 2000);
+  }
+
+  function renderStats(vm) {
+    els.statsBody.innerHTML = '';
+    if (!vm || vm.empty) {
+      var empty = document.createElement('p');
+      empty.className = 'section-hint';
+      empty.textContent = '还没有填充记录。到任意申请页点一次「一键填充」，这里就会出现按站点的成功率。';
+      els.statsBody.appendChild(empty);
+      return;
+    }
+
+    var total = document.createElement('p');
+    total.className = 'stats-total';
+    total.textContent = '累计填充 ' + vm.total + ' 次';
+    els.statsBody.appendChild(total);
+
+    var table = document.createElement('table');
+    table.className = 'stats-table';
+    table.innerHTML = '<thead><tr><th>站点</th><th>次数</th><th>成功率</th><th>已填</th><th>待填</th><th>未匹配</th></tr></thead>';
+    var tbody = document.createElement('tbody');
+    vm.hosts.forEach(function (row) {
+      var tr = document.createElement('tr');
+      var cells = [
+        row.host,
+        String(row.count),
+        row.successRate === null ? '—' : Math.round(row.successRate * 100) + '%',
+        String(row.filled),
+        String(row.missing),
+        String(row.notFound)
+      ];
+      cells.forEach(function (value, idx) {
+        var td = document.createElement('td');
+        td.textContent = value;
+        if (idx === 2 && row.successRate !== null && row.successRate < 0.5) td.className = 'warn';
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    els.statsBody.appendChild(table);
+
+    var recent = vm.bars.slice(-14);
+    if (recent.some(function (b) { return b.total > 0; })) {
+      var trend = document.createElement('pre');
+      trend.className = 'stats-trend';
+      trend.textContent =
+        '近 14 天（# = 当天填充字段数）\n' +
+        recent.map(function (b) { return b.day + ' ' + b.bar + ' ' + b.total; }).join('\n');
+      els.statsBody.appendChild(trend);
+    }
+  }
+
+  async function loadStatsView() {
+    if (typeof window.JC.loadStats !== 'function') return;
+    var bag = await window.JC.loadStats();
+    renderStats(window.JC.statsViewModel(bag.entries));
+  }
+
+  async function exportStats() {
+    var bag = await window.JC.loadStats();
+    var payload = window.JC.exportStats(bag.entries);
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'justclick-stats.json';
+    a.click();
+    setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 1000);
+    els.statsStatus.textContent = '已导出（只含计数，不含字段值）';
+  }
+
+  async function clearStatsView() {
+    if (!window.confirm('确定清空全部填充统计？（不影响简历、规则与 AI 设置）')) return;
+    await window.JC.clearStats();
+    await loadStatsView();
+    els.statsStatus.textContent = '已清空';
+  }
+
+  els.previewBeforeFill.addEventListener('change', savePrefs);
+  els.statsExport.addEventListener('click', exportStats);
+  els.statsClear.addEventListener('click', clearStatsView);
+  els.statsRefresh.addEventListener('click', loadStatsView);
+
   window.addEventListener('beforeunload', function () {
     if (saver.isPending()) saver.flush();
   });
 
+  loadPrefs();
+  loadStatsView();
   load();
 })();

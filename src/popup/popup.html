@@ -35,6 +35,18 @@
 
       <div id="result" class="result" hidden></div>
 
+      <section id="preview-panel" class="preview" hidden>
+        <div class="preview-head">
+          <strong>填充预览</strong>
+          <span class="preview-sub">取消勾选不想填的项，确认后才写入页面（不会提交表单）</span>
+        </div>
+        <div id="preview-list" class="preview-list"></div>
+        <div class="actions-row">
+          <button id="preview-confirm" class="primary" type="button">确认填充</button>
+          <button id="preview-cancel" class="link" type="button">取消</button>
+        </div>
+      </section>
+
       <section id="report" class="report" hidden>
         <div class="report-head">
           <strong id="report-title">填充报告</strong>
@@ -57,10 +69,19 @@
           <ul id="unmatched-list" class="report-list"></ul>
         </details>
 
+        <p id="report-rate" class="report-rate" hidden></p>
         <div class="report-actions">
           <button id="copy-report" class="ghost small" type="button">复制报告</button>
           <span id="copy-status" class="report-time"></span>
         </div>
+      </section>
+
+      <section id="oq-panel" class="oq" hidden>
+        <div class="oq-head">
+          <strong>开放问题</strong>
+          <span class="oq-sub">AI 起草 → 你检查 / 修改 → 点「填入」才写入页面（不提交表单）</span>
+        </div>
+        <div id="oq-list" class="oq-list"></div>
       </section>
 
       <section id="learn-panel" class="learn" hidden>
@@ -113,6 +134,13 @@
     <script src="../lib/frames.js"></script>
     <script src="../lib/supplement.js"></script>
     <script src="../lib/pending.js"></script>
+    <script src="../lib/settings.js"></script>
+    <script src="../lib/stats.js"></script>
+    <script src="../lib/preview.js"></script>
+    <script src="../lib/ai.js"></script>
+    <script src="../lib/ai-client.js"></script>
+    <script src="../lib/ai-settings.js"></script>
+    <script src="../lib/open-questions.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

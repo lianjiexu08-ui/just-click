@@ -247,3 +247,70 @@ npm run e2e     # 跑全部 6 个用例
 - **`npm run e2e:ai` 仍是真实 AI 链路**：旧脚本 `scripts/e2e-ai-test.mjs` 保留原语义（需要真实 API Key 才跑），与离线可跑的 `npm run e2e` 分开，互不替代。
 
 首次跑如果浏览器没装，Playwright 会提示 `npx playwright install chromium`（需要网络）；本机已缓存 `chromium-1243`，无需重复下载。
+
+---
+
+# 迭代 7：真实站点回归 + 填充度量 + 填充前预览（0.8.0 已交付，真实回归待人工执行）
+
+## 审计结论（为什么是这三个）
+迭代 1-6 把「能不能填」修到了 E2E 绿，但作为产品还差三块才能谈「敢不敢用、好不好用」：
+1. **可信度风险（P0）**：README 自述「站点规则来自公开 DOM 结构推断，**未在真实登录态逐站回归**」。mock 全绿 ≠ 真实站点可填，一旦用户第一次在真实 Boss/Workday 上翻车，流失是不可逆的。
+2. **没有度量闭环（P0）**：零遥测是隐私底线（不变），但**本地**成功率统计不违反这条线。没有 filled/missing 趋势，规则优化全凭感觉，「反过拟合」无从验证。
+3. **误填无后悔药（P1）**：现在是「点一下直接填」，`contains` 类规则一旦误判，用户要手工逐格擦除。填充前预览（可选模式）把事后报告变成事前确认。
+
+## 需求 1：真实站点回归（docs/REAL-SITE-MATRIX.md）
+- 选 8 个真实目标：Greenhouse / Lever 公开职位页（无需登录）、Workday 公开职位页、Boss直聘 / 智联 / 51job / 拉勾 / 猎聘（登录态，手动执行）。
+- 产出矩阵表：站点 × 验证方式 × 状态；每个 ✗ 落 backlog 条目（选择器样本 + 期望 key）。
+- 公开页回归依赖现网 DOM，**不进离线 E2E**（零外部资源红线）；执行方法写入矩阵文档，登录态部分沿用 `docs/MANUAL-TEST.md`。
+- **交付状态**：`docs/REAL-SITE-MATRIX.md` 已建立（8 站点、执行方法、回归纪律）；E2E 用例数 6 → 8；真实回归行为 ⬜ 待人工执行（需要真实账号与现网访问）。
+
+## 需求 2：本地填充度量（lib/stats.js，纯函数可单测）
+- 每次填充后把 `{ts, host, filled, missing, notFound, shadowHits, frames}` 追加到 `jc.stats`（环形缓冲，上限 500 条，超旧丢弃）。
+- options 新增「填充统计」区：总次数、按站点聚合的成功率（filled / (filled+missing)）、近 30 天趋势（纯文本/ASCII 柱状图，不引入图表库）、「导出 JSON」。
+- popup 报告底部加一行「该站点历史成功率 x%（n 次）」。
+- **隐私红线**：数据只存 chrome.storage.local，随「导出 JSON」明示可选导出；不联网、不含字段值本身（只计数）。
+- **验收**：stats 记录/聚合/裁剪单测 ≥ 6；options 渲染模型单测；红线单测断言 stats 不含任何字段值。
+
+## 需求 3：填充前预览（可选模式，默认关）
+- options 加开关「填充前先预览」。开启后 popup 点击「一键填充」→ 先跑**干跑**（content 返回填充计划但不写值）→ popup 渲染计划表（字段 = 将填的值，逐行可取消勾选）→ 「确认填充」才执行。
+- 干跑复用现有匹配管线，新增 `JC_FILL_DRYRUN` 消息类型；确认路径与现有 `JC_FILL` 完全一致（计划只做展示，不做为填充输入——防计划被篡改后绕过匹配引擎）。
+- **验收**：干跑不写值的单测（对 content.js 静态断言 + stub DOM）；取消勾选项不出现在最终 filled；开关默认 false。
+
+## 需求 4：打磨清单（小项打包）
+- popup 的 shadow 命中角标从纯文本升级为 CSS 徽标（README 自述「角标样式待补」）。
+- 删除残留文件 `.jc-iter5-rework`。
+- `docs/MANUAL-TEST.md` 与迭代 7 矩阵合并去重。
+
+## 不做（明确划界）
+- ~~不做开放问题 AI 代写~~：**已按决策立项为迭代 8**（见下节）——采用「AI 起草 → 人检查/修改 → 确认才填入」三段式，内容由人负责，与「AI 简历导入 → 预览确认」同构。
+- 不做多简历切换：PRD MVP 期 defer 项，等真实回归确认单简历流稳定后再做（候选迭代 9）。
+- 不做云同步/账号体系（隐私底线）。
+
+---
+
+# 迭代 8：开放问题 AI 起草（BYOK，人检查后填入）（0.8.0 已交付）
+
+## 动机
+表单里的开放问题（「为什么想加入我们」/ cover letter /「还有什么想补充的」）不是简历字段，匹配引擎刻意留空。用户仍要逐题手写。迭代 4 的 BYOK 链路已通，自然延伸是：AI 起草 → **人在 popup 里检查/修改** → 点「填入」才写进页面。内容责任在人，与「AI 简历导入 → 预览表逐行确认」同一信任模型。
+
+## 需求
+1. **检出**：填充完成后 popup 自动扫一遍（复用 JC_SCAN_FIELDS），用纯函数 `detectOpenQuestions` 挑候选：全部可见 textarea + 命中中英双语语义线索的 input（为什么/动机/补充/cover letter/why/tell us…）。「期望薪资」这类字段不得误报。
+2. **起草**：每个问题一个「AI 起草」按钮。复用 `jc.aiSettings`（未配置则给引导文案，不报错堆栈）；`buildAnswerPrompt(question, resumeSnapshot)` 只带简历已有字段，明示禁止编造、只输出正文、≤200 字；走 `ai-client.callChat`（`responseFormat:false`，非 JSON）。
+3. **人检查**：草稿进可编辑 textarea，可改、可「重新起草」、可「放弃」。
+4. **填入**：点「填入」才发 JC_FILL_ONE（selector 定位，支持 shadow 路径），只写值、不提交表单；成功后标记「已填入 ✓」。
+
+## 边界与安全
+- AI 输出**永不直接写页面**，必须经人确认这一步；E2E 里 AI 调用不进离线测试（固定文本代替），协议层验证「扫描 → 填入 → 不提交」。
+- 复用既有红线：key 只在 Authorization 头；JC_FILL_ONE 不点提交（静态断言单测）。
+- 不做：自动批量起草全部问题（一次一题，逐题确认）、把答案存进简历字段。
+
+## 验收（已达成）
+1. `lib/open-questions.js` 纯函数单测 ≥ 8：检出（textarea 全候选/input 需线索/期望薪资不误报/去重）、prompt 约束、parseAnswer 容错。
+2. 红线静态断言：popup 只走 JC_FILL_ONE、无 .submit()/requestSubmit/.click()；起草调用 responseFormat:false。
+3. E2E 用例：greenhouse mock 扫出开放问题 → JC_FILL_ONE 按 selector 填入 → `__submitted===0`。
+4. 题干展示真实 label 文案（content 扫描时优先 label[for]，不退成 name 属性）。
+
+## 验收标准（全部必须）
+1. `npm test` 211 不回归；新增测试 ≥ 12；`npm run smoke` / `npm run build` / `npm run e2e` 全绿。
+2. 上面三个需求的各自验收条目全过。
+3. build 后 grep dist 无 CDN/远程 URL（红线复测）。

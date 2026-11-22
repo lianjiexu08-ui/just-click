@@ -358,10 +358,12 @@
     return labels;
   }
 
-  function runFill(resume, rules, url) {
+  function runFill(resume, rules, url, options) {
     if (!window.JC || typeof window.JC.buildFillPlan !== 'function') {
       return { ok: false, error: '识别引擎未加载，请重新加载插件', filled: 0, filledLabels: [], missing: [], notFound: [] };
     }
+    var opts = options && typeof options === 'object' ? options : {};
+    var dryRun = opts.dryRun === true;
 
     var collected = collectFillables();
     var valueMap = buildValueMap(resume);
@@ -375,6 +377,48 @@
       url: typeof url === 'string' && url ? url : location.href
     });
 
+    // 预览确认时被用户取消勾选的 key：正式填充前从计划里剔除（值仍由引擎算，不来自预览表）
+    var assignments = plan.assignments;
+    if (typeof window.JC.filterAssignments === 'function') {
+      assignments = window.JC.filterAssignments(assignments, opts.excludeKeys);
+    }
+
+    // 迭代 7：干跑（填充前预览）——只回计划，绝不写值 / 高亮 / 弹 toast
+    if (dryRun) {
+      var shadowScannedDry = 0;
+      for (var sd = 0; sd < collected.fillables.length; sd++) {
+        if (collected.fillables[sd] && collected.fillables[sd].inShadow) shadowScannedDry++;
+      }
+      var plannedItems = [];
+      for (var p = 0; p < assignments.length; p++) {
+        var pa = assignments[p];
+        var planned = { key: pa.key, label: pa.label, value: pa.value };
+        var pf = collected.fillables[pa.index];
+        if (pf && pf.inShadow) planned.shadow = true;
+        plannedItems.push(planned);
+      }
+      return {
+        ok: true,
+        dryRun: true,
+        filled: 0,
+        filledLabels: [],
+        filledKeys: [],
+        filledItems: plannedItems,
+        missing: plan.missing.map(function (m) { return m.label; }),
+        missingItems: plan.missing.map(function (m) { return { key: m.key, label: m.label }; }),
+        notFound: plan.notFound.map(function (m) { return m.label; }),
+        unmatchedItems: plan.notFound.map(function (m) { return { key: m.key, label: m.label, value: valueMap[m.key] || '' }; }),
+        failures: [],
+        scanned: collected.descriptors.length,
+        matched: assignments.length + plan.missing.length,
+        ruleHits: [],
+        frameUrl: location.href,
+        shadowFields: 0,
+        shadowScanned: shadowScannedDry,
+        viaShadow: false
+      };
+    }
+
     var filledLabels = [];
     var filledKeys = [];
     var filledItems = [];
@@ -387,8 +431,8 @@
       if (collected.fillables[s] && collected.fillables[s].inShadow) shadowScanned++;
     }
 
-    for (var i = 0; i < plan.assignments.length; i++) {
-      var a = plan.assignments[i];
+    for (var i = 0; i < assignments.length; i++) {
+      var a = assignments[i];
       var fillable = collected.fillables[a.index];
       if (!fillable) continue;
       // 收集 → 写入之间页面可能重渲染，按 path 重新定位而不是用旧引用
@@ -453,7 +497,7 @@
       unmatchedItems: unmatchedItems,
       failures: failures,
       scanned: collected.descriptors.length,
-      matched: plan.assignments.length + plan.missing.length,
+      matched: assignments.length + plan.missing.length,
       ruleHits: ruleHits,
       // 迭代 5：多 frame / shadow 的元信息
       frameUrl: location.href,
@@ -565,6 +609,10 @@
           suggestedBy: ''
         };
       }
+      // 展示用题干优先用真实 <label> 文案：learner 的 stub 取不到 label[for]，
+      // 会退成 name/id 原始属性（如 job_application[questions][why]），不适合直接展示
+      var visibleLabel = labelTextFor(found.el);
+      if (visibleLabel) entry.label = visibleLabel;
       entry.selector = found.path || entry.selector || '';
       entry.path = entry.selector;
       entry.inShadow = found.inShadow === true;
@@ -576,7 +624,7 @@
 
   /* -------------------------------------------------------------- 消息 */
 
-  chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+  chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
     if (!message || !message.type) return undefined;
 
     if (message.type === 'JC_PING') {
@@ -626,7 +674,10 @@
 
     if (message.type === 'JC_FILL') {
       try {
-        sendResponse(runFill(message.resume, message.rules, message.url));
+        sendResponse(runFill(message.resume, message.rules, message.url, {
+          dryRun: message.dryRun === true,
+          excludeKeys: Array.isArray(message.excludeKeys) ? message.excludeKeys : []
+        }));
       } catch (e) {
         sendResponse({ ok: false, error: String(e && e.message || e), filled: 0, filledLabels: [], missing: [], notFound: [] });
       }

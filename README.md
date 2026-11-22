@@ -2,6 +2,35 @@
 
 一键求职填充 Chrome 插件（Manifest V3，零依赖）：填一次简历，在任意 ATS 表单上只点一下。
 
+## 迭代 8 新增（开放问题 AI 起草：AI 写草稿，人检查后才填入）
+
+表单里的「为什么想加入我们」「还有什么想补充的」这类开放问题不是简历字段，引擎刻意留空。现在填充完成后，popup 会自动扫出页面上的开放问题（全部可见 textarea + 命中语义线索的 input），每题一个「AI 起草」：
+
+1. **起草**：复用迭代 4 的 BYOK 配置（未配置给引导而非报错），提示词只带简历已有字段、明示禁止编造、只输出正文（非 JSON 模式）；
+2. **人检查**：草稿进可编辑 textarea——改、重新起草、放弃都可以，AI 输出永不直接写页面；
+3. **填入**：点「填入」才走 JC_FILL_ONE 按 selector 写值（支持 shadow 路径），**只写值不提交表单**。
+
+新增纯逻辑模块 `lib/open-questions.js`（`detectOpenQuestions` / `buildAnswerPrompt` / `parseAnswer`）；content 扫描时题干优先取真实 `<label>` 文案，不再退成 `job_application[questions][why]` 这种原始属性。E2E 新增用例：扫描检出 → 按 selector 填入 → 提交计数为 0。
+
+## 迭代 7 新增（真实站点矩阵 + 本地填充度量 + 填充前预览）
+
+对着「敢不敢用、好不好用」补三块：
+
+1. **真实站点回归矩阵**（`docs/REAL-SITE-MATRIX.md`）：8 个站点（Greenhouse/Lever/Workday 公开页 + 国内 5 站登录态）各自的验证方式与状态一目了然；公开页回归依赖现网 DOM，不进离线 E2E，按文档人工执行后回填；改规则对应行自动回到待回归。
+2. **本地填充度量**（`lib/stats.js`）：每次填充在 `jc.stats` 记一条**只含计数、不含任何字段值**的记录（环形 500 条）；options 新增「填充统计」区——按站点成功率表（<50% 标黄）、近 14 天纯文本趋势、导出 JSON（用户显式触发）；popup 报告底部显示「该站点历史成功率 x%（n 次）」。隐私红线：不联网、不含字段值（`ALLOWED_KEYS` 白名单 + 单测断言）。
+3. **填充前预览**（可选，默认关）：options「填充偏好」打开后，点「一键填充」先干跑（`dryRun`——只算计划不写值、无高亮无 toast），popup 把计划渲染成逐行可取消勾选的表；「确认填充」后把取消项作为 `excludeKeys` 发回，**content 重新跑匹配引擎**（预览计划只做展示，不作为填充值来源，防篡改绕过引擎）。
+
+打磨：shadow 命中角标从纯文本升级为徽标样式；删除迭代 5 返工残留标记文件。E2E 新增用例：干跑不写值 + excludeKeys 排除生效。
+
+### 新增纯逻辑模块（都可单测，不碰 DOM）
+
+| 文件 | 职责 |
+| --- | --- |
+| `lib/stats.js` | 填充记录归一化（白名单）、环形缓冲、按站点聚合成功率、30 天趋势、options 渲染模型、安全导出 |
+| `lib/settings.js` | `jc.settings` 全局开关（当前仅 `previewBeforeFill`），只认布尔、丢未知 key |
+| `lib/preview.js` | 预览行构建（去重/截断/默认勾选）、`excludedKeysFromRows`、`filterAssignments`（content 与单测共用） |
+| `lib/open-questions.js` | 开放问题检出、起草提示词、AI 输出容错清洗 |
+
 ## 迭代 6 新增（浏览器 E2E：Playwright + 真扩展 + mock ATS）
 
 单测与 smoke 都是字段样本级的，证明不了「真浏览器里点一下能不能填」。迭代 6 把这条链路补成可执行门禁：

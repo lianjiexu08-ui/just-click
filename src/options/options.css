@@ -695,3 +695,52 @@ input[type='password']:focus {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ------------------------------------------------------------ 迭代 7 */
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.stats-total {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  margin-top: 8px;
+}
+
+.stats-table th,
+.stats-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.stats-table th {
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.stats-table td.warn {
+  color: #fbbf24;
+}
+
+.stats-trend {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.5);
+  font-size: 11px;
+  line-height: 1.7;
+  overflow-x: auto;
+  color: #94a3b8;
+}

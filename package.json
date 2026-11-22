@@ -1,6 +1,6 @@
 {
   "name": "justclick",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "JustClick — 一键求职填充 Chrome 插件 (Manifest V3)",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "e2e:ai": "node scripts/e2e-ai-test.mjs"
   },
   "devDependencies": {
-    "playwright": "^1.63.0"
+    "playwright": "1.63.0"
   },
   "engines": {
     "node": ">=18"

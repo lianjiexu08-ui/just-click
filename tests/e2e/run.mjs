@@ -35,6 +35,7 @@ const PING_TIMEOUT_MS = 10000;
 
 const require = createRequire(import.meta.url);
 const JC = require(path.join(ROOT, 'src', 'lib', 'resume-schema.js'));
+const JC_OQ = require(path.join(ROOT, 'src', 'lib', 'open-questions.js'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -140,10 +141,10 @@ async function waitForFramesReady(tabId) {
  * 复用 popup 的真实做法：先枚举 frame，再逐 frame 发 JC_FILL。
  * 单 frame 首次可能还没注入好，按 frame 重试。
  */
-async function fillAllFrames(tabId, url) {
+async function fillAllFrames(tabId, url, extra) {
   return inServiceWorker(
     context,
-    async ({ id, resume, pageUrl }) => {
+    async ({ id, resume, pageUrl, extraMsg }) => {
       const frames = await chrome.scripting.executeScript({
         target: { tabId: id, allFrames: true },
         func: () => location.href
@@ -157,7 +158,7 @@ async function fillAllFrames(tabId, url) {
           try {
             const res = await chrome.tabs.sendMessage(
               id,
-              { type: 'JC_FILL', resume, rules: [], url: pageUrl },
+              { type: 'JC_FILL', resume, rules: [], url: pageUrl, ...(extraMsg || {}) },
               { frameId }
             );
             results.push({ frameId, frameUrl: f.result, result: res });
@@ -171,7 +172,7 @@ async function fillAllFrames(tabId, url) {
       }
       return results;
     },
-    { id: tabId, resume: RESUME, pageUrl: url }
+    { id: tabId, resume: RESUME, pageUrl: url, extraMsg: extra || null }
   );
 }
 
@@ -327,13 +328,106 @@ async function caseReportContract() {
   return `filledItems=${res.filledItems.length} notFound=${res.notFound.length}`;
 }
 
+/**
+ * 迭代 7 用例：填充前预览的干跑协议。
+ * dryRun:true → 返回计划但不写值、无高亮；随后带 excludeKeys 正式填，被排除的 key 保持空。
+ */
+async function casePreviewDryRun() {
+  const { page, tabId, url } = await openMock(PAGES.greenhouse);
+
+  // 1) 干跑：计划回来了，页面一个字没动
+  const dryFrames = await fillAllFrames(tabId, url, { dryRun: true });
+  const dryMain = dryFrames.find((f) => f.frameId === 0);
+  expectTrue(dryMain && dryMain.result && dryMain.result.ok, '干跑未返回 ok：' + JSON.stringify(dryMain));
+  expectTrue(dryMain.result.dryRun === true, '干跑响应缺 dryRun 标记');
+  expectTrue(
+    Array.isArray(dryMain.result.filledItems) && dryMain.result.filledItems.length >= 4,
+    `干跑计划项 ${dryMain.result.filledItems && dryMain.result.filledItems.length}，期望 >= 4`
+  );
+  const afterDry = await page.evaluate(readByIds, ['first_name', 'email']);
+  expectEqual(afterDry.first_name, '', '干跑后 first_name 被写值了');
+  expectEqual(afterDry.email, '', '干跑后 email 被写值了');
+  const dryHighlights = await page.evaluate(countHighlights);
+  expectEqual(dryHighlights.total, 0, '干跑后出现了高亮（不该写值）');
+
+  // 2) 用户在预览里取消勾选「邮箱」→ excludeKeys 正式填
+  const realFrames = await fillAllFrames(tabId, url, { excludeKeys: ['email'] });
+  const realMain = realFrames.find((f) => f.frameId === 0);
+  expectTrue(realMain && realMain.result && realMain.result.ok, '正式填充未返回 ok');
+  const values = await page.evaluate(readByIds, ['first_name', 'last_name', 'email', 'phone']);
+  expectEqual(values.first_name, EXPECT.firstName, '确认填充 first_name');
+  expectEqual(values.last_name, EXPECT.lastName, '确认填充 last_name');
+  expectEqual(values.phone, EXPECT.phone, '确认填充 phone');
+  expectEqual(values.email, '', '被取消勾选的 email 必须保持为空');
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '预览确认路径点了提交按钮');
+  await page.close();
+  return `dryPlan=${dryMain.result.filledItems.length} filled=${realMain.result.filled}（email 被排除）`;
+}
+
+/**
+ * 迭代 8 用例：开放问题「AI 起草 → 人检查 → 确认填入」的最后一步。
+ * 线上 AI 调用不进 E2E（离线红线）；这里验证协议：JC_SCAN_FIELDS 能发现开放问题、
+ * JC_FILL_ONE 按 selector 把（人检查过的）答案写进 textarea、且不点提交。
+ */
+async function caseOpenQuestionFill() {
+  const { page, tabId, url } = await openMock(PAGES.greenhouse);
+
+  // 先正常填充（开放问题保持为空）
+  await fillAllFrames(tabId, url);
+
+  // 扫描 → 用生产同款纯函数挑出开放问题
+  const scanned = await inServiceWorker(
+    context,
+    async (id) => {
+      return chrome.tabs.sendMessage(id, { type: 'JC_SCAN_FIELDS' }, { frameId: 0 });
+    },
+    tabId
+  );
+  expectTrue(scanned && scanned.ok && Array.isArray(scanned.entries), 'JC_SCAN_FIELDS 失败');
+  const found = JC_OQ.detectOpenQuestions(scanned.entries);
+  expectTrue(found.length >= 1, '没有检测到开放问题 textarea');
+  const target = found.find((q) => q.selector && q.selector.includes('why')) || found[0];
+  expectTrue(!!target.selector, '开放问题缺 selector：' + JSON.stringify(target));
+
+  // 人检查过的答案（E2E 里固定文本代替 AI 输出）
+  const answer = '我在后端与分布式系统上有五年经验，贵司的技术方向与我的积累高度匹配。';
+  const filled = await inServiceWorker(
+    context,
+    async ({ id, msg }) => {
+      return chrome.tabs.sendMessage(id, msg, { frameId: 0 });
+    },
+    {
+      id: tabId,
+      msg: {
+        type: 'JC_FILL_ONE',
+        key: 'open_question',
+        value: answer,
+        label: target.question.slice(0, 40),
+        selector: target.selector
+      }
+    }
+  );
+  expectTrue(filled && filled.ok, 'JC_FILL_ONE 填入失败：' + JSON.stringify(filled));
+  expectTrue(filled.submitted === false, 'JC_FILL_ONE 必须 submitted:false');
+
+  const values = await page.evaluate(readByIds, ['why']);
+  expectEqual(values.why, answer, '开放问题 textarea 没有写进答案');
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '填入答案后「提交申请」被点了');
+  await page.close();
+  return `question=${target.question.slice(0, 20)}… selector=${target.selector}`;
+}
+
 const CASES = [
   { name: 'greenhouse：4 字段 + 高亮 + 开放问题留空 + 不点提交', run: caseGreenhouse },
   { name: 'Boss 直聘弹窗：姓名/手机/邮箱 + 高亮', run: caseZhipin },
   { name: 'Workday 两层 shadow：内层填充 + password 留空', run: caseWorkdayShadow },
   { name: 'iframe：填充发生在 iframe 内，父页不动', run: caseIframe },
   { name: '高亮生命周期：2200ms 后归零', run: caseHighlightLifetime },
-  { name: '报告契约：filled/filledItems/notFound/missing', run: caseReportContract }
+  { name: '报告契约：filled/filledItems/notFound/missing', run: caseReportContract },
+  { name: '迭代 7 预览：干跑不写值 + excludeKeys 排除勾选', run: casePreviewDryRun },
+  { name: '迭代 8 开放问题：扫描检出 + 按 selector 填入 + 不提交', run: caseOpenQuestionFill }
 ];
 
 /* -------------------------------------------------------------------- 主流程 */
