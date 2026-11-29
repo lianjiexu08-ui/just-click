@@ -744,3 +744,131 @@ input[type='password']:focus {
   overflow-x: auto;
   color: #94a3b8;
 }
+
+/* ------------------------------------------------- 经历区（迭代 9A） */
+
+.sections-body {
+  display: grid;
+  gap: 14px;
+}
+
+.section-module {
+  padding: 14px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.section-module-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.section-module-head h3 {
+  margin: 0;
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.section-module .bar {
+  margin: 8px 0 12px;
+}
+
+.section-empty {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+.section-empty p {
+  margin: 0;
+}
+
+.section-records {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.section-record {
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.section-record-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.section-record-head strong {
+  font-size: 13px;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.section-record-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+
+.section-record-actions button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.section-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.section-fields .field.wide {
+  grid-column: 1 / -1;
+}
+
+.section-fields .field-error {
+  font-size: 11.5px;
+  color: #b91c1c;
+}
+
+.section-fields input.invalid,
+.section-fields textarea.invalid {
+  border-color: #f87171;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.12);
+}
+
+@media (max-width: 720px) {
+  .section-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .section-fields .field.wide {
+    grid-column: auto;
+  }
+}
+
+/* AI 预览里「模块 › 第几条」的分组头 */
+.ai-table tr.ai-group-head td {
+  width: auto;
+  text-align: left;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 8px;
+  border-top: 1px solid #e2e8f0;
+}
