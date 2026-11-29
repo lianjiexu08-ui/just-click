@@ -314,3 +314,87 @@ npm run e2e     # 跑全部 6 个用例
 1. `npm test` 211 不回归；新增测试 ≥ 12；`npm run smoke` / `npm run build` / `npm run e2e` 全绿。
 2. 上面三个需求的各自验收条目全过。
 3. build 后 grep dist 无 CDN/远程 URL（红线复测）。
+
+---
+
+# 迭代 9：多段经历 + 按模块匹配 + 组件库下拉（国内网申真实可用）（目标 0.9.0）
+
+## 审计结论（为什么是这三件）
+对竞品「牛客网申助手」1.1.6 做了静态分析，再对照国内校招网申（Moka / 北森 / 飞书 / 各国企自建站）的真实表单，JustClick 有三个结构性缺口，单靠加规则补不上：
+1. **简历只有单层字段**：网申的主体是「教育经历 × N 条」「实习/工作经历 × N 条」「项目经历 × N 条」，JustClick 现在只有 `school` / `major` 这类单值字段，第二条经历根本没有数据可填。
+2. **字段缺少所属模块**：「开始时间」「描述」「名称」在教育、实习、项目里都会出现。现在引擎只看 label，没法区分。
+3. **只支持原生 `<select>`**：国内 ATS 的下拉几乎都是 Ant Design 或 Element 组件（DOM 是 div 加挂到 body 的弹层）。学历、专业、学校、到岗时间这些高频字段现在全部失败。
+
+借鉴的是思路（按组件库适配，而不是按站点适配；用模块和记录做上下文），**不搬竞品的选择器配置和代码**，选择器我们对照组件库官方 DOM 自己写。差异化底线不变：本地优先、不上传、不录屏。
+
+## 需求 1：多段经历简历模型（schema v3）
+1. `jc.resume` 新增 `sections`：
+   - `education[]`：`school / major / degree / start / end / gpa`
+   - `work[]`（含实习）：`company / title / start / end / description`
+   - `project[]`：`name / role / start / end / description`
+   - 每条记录带稳定 `id`，每个模块最多 10 条；日期统一存成 `YYYY-MM`，`end` 允许取 `present`（至今）。
+2. **v2 → v3 迁移**（纯函数 `migrateResume`，幂等）：已有的 `school / major / degree / 毕业年份` 播种成 `education[0]`。原来的单值 key 保留为 `education[0].*` 的别名，所以已有的用户规则、`FIELD_KEY_ALIASES`、迭代 2–8 的测试都不受影响。
+3. options 新增「经历」区：按模块增删记录、上移/下移，失焦即保存（复用迭代 3 的防抖保存器），完整度计入总进度。
+4. 迭代 4 的 AI 导入把提示词扩展到输出数组模块；预览表按「模块 › 第 i 条」分组逐行确认，默认规则不变（AI 为空不覆盖）。
+5. 导出 / 导入 JSON 包含 `sections`，`validateResume` 校验条数上限、日期格式和字段长度。
+
+## 需求 2：按模块分组感知填充
+1. 新增纯逻辑模块 `lib/sections.js`：
+   - `classifySection(title)`：用中英词典判断模块。教育经历/教育背景/Education → `education`；工作经历/实习经历/Work Experience/Employment → `work`；项目经历/Projects → `project`；其他返回 `null`。
+   - `groupRecords(descriptors)`：根据描述符上的 `sectionTitle`、`containerSignature`、`containerOrdinal` 算出 `[{module, index, fields}]`。
+2. content 抽取描述符时补三个属性：
+   - `sectionTitle`：向上最多 6 层祖先，在每层之前找最近的 `legend`、`h1`–`h6`，或者 class 含 title/header 的文本。
+   - `containerSignature`：同一模块下重复出现的兄弟容器的结构指纹（子控件的 tag/type 序列）。
+   - `containerOrdinal`：该容器在同类兄弟里的序号。
+3. 匹配：模块组内的字段对应到记录子字段（如 `education[1].start`）。同样是「开始时间」，在教育组和实习组里取不同的值。模块组外的字段照旧走现有引擎。优先级不变：用户规则 → 站点/ATS 规则 → 字典；用户规则允许指定 `target: "education[*].school"`。
+4. **槽位不够就提示，不自动加**：页面有 k 个槽位、简历有 n 条时，只填前 min(k, n) 条。n > k 时报告显示「教育经历还有 n−k 条未填：请在页面点『添加』后再点一键填充」。再填一次时第 i 个槽位对应第 i 条记录，结果幂等。
+5. 报告和预览里的条目带上「教育经历 › 第 2 条 › 学校」这样的路径。
+
+## 需求 3：组件库下拉适配（Ant Design、Element）
+1. 新增纯逻辑模块 `lib/widgets.js`：适配器是**纯数据**，结构为 `{kind, rootSelector, triggerSelector, searchInputSelector, dropdownSelector, optionSelector, selectedTextSelector}`。本迭代覆盖 antd v3、antd v4/v5、Element UI 2、Element Plus。`detectWidget(desc)` 根据描述符的 class 链判断组件类型。以后增加 Moka、北森、飞书时**只加数据、不改驱动**。
+2. 新增 `src/content/widget-driver.js`（组件交互只允许出现在这个文件里）：
+   - 在 trigger 上派发 mousedown/click 打开下拉。
+   - 用 MutationObserver 最多等 1500ms，取**打开之后新出现的、可见的**弹层（弹层可能挂到 body 下）。
+   - 用 `select-match` 选出目标项（精确 → 包含 → 同义词组），在该项上派发点击。
+   - 回读 `selectedTextSelector`，确认显示的值变了，才算填充成功。失败就按 Esc 关闭弹层，记一条 failure，不留下打开的弹层。
+   - 可搜索的下拉（学校、专业这类大列表）：在搜索框写值并派发 input 事件，等选项刷新后再选。
+3. **红线修订（本迭代的关键决策）**：组件下拉绕不开模拟点击，所以把迭代 3 的「不得模拟点击」从「全面禁止」改成「白名单内允许」：
+   - `content.js` 仍然禁止 `.click()`、`.submit()`、`requestSubmit()`，现有静态断言保持不动。
+   - `widget-driver.js` 只能交互通过 `isSafeInteractionTarget(el, widgetRoot, openedDropdown)` 检查的元素：必须在已识别的组件根节点里，或在它刚打开的弹层里。`button[type=submit]`、`input[type=submit|image]`、`a[href]`、`form` 及其上的提交按钮一律拒绝。这个守卫函数要有单测。
+   - 新增静态断言：只有 `widget-driver.js` 包含事件派发代码，而且全文没有 `submit` 或 `requestSubmit` 调用。
+4. mock fixture（零外部资源）：新增 `antd-mock.html` 和 `element-mock.html`，用手写的最小 DOM 和内联脚本模拟弹层挂到 body、搜索过滤、选中后回写文本；表单里放一个提交按钮并计数。
+5. `docs/REAL-SITE-MATRIX.md` 新增「组件库下拉」行（Moka / 北森 / 飞书 / 任一 antd 网申站），状态为待回归。
+
+## 需求 4：日期字段
+1. 原生 `type=month` / `type=date` 不再跳过：对应 `start` / `end` 时分别写 `YYYY-MM` / `YYYY-MM-01`，`present` 不写，进待填。
+2. 文本型日期框按 placeholder 判断格式（`YYYY-MM`、`YYYY/MM`、`YYYY.MM`、`YYYY年MM月`），纯函数 `formatDateFor(placeholder, value)` 可单测。
+3. 组件日期选择器（ant-picker、el-date-editor）**本迭代不填**，在报告里标成「需手动」。
+
+## 交付顺序（两段，每段都能独立全绿）
+- **9A**：需求 1 + 需求 2 + 需求 4（数据模型和匹配，不碰交互红线）
+- **9B**：需求 3（组件驱动和红线修订）
+
+## 不做（明确划界）
+- 不自动点「添加一条」或「新增经历」按钮（交互面最大、最容易误点，等 9B 的守卫跑稳后再评估）。
+- 不做组件日期选择器；不做 Moka / 北森 / 飞书专用适配（只保证加数据就能扩展）。
+- 不做多简历切换（从迭代 7 规划的「候选迭代 9」顺延到迭代 10）。
+- 不做服务端匹配、录屏、截图上传；不直接复用竞品的选择器配置。
+
+## 验收标准（全部必须）
+1. `npm test` 235 条不回归，新增测试 ≥ 30：
+   - 迁移幂等和别名兼容 ≥ 6
+   - sections 分类和分组 ≥ 8
+   - 日期格式化 ≥ 5
+   - widgets 识别和 `isSafeInteractionTarget` ≥ 8
+   - 静态红线断言 ≥ 3
+2. 迁移：v2 简历加载后自动变成 v3，已有字段值、用户规则、`jc.pending` 都不丢；v3 再迁移一次结果不变。
+3. E2E 新增 ≥ 4 个用例：
+   - 两条教育经历加一条实习的 mock：两个「开始时间」分别填对
+   - 页面只有 1 个槽位、简历有 2 条：报告提示还有 1 条未填
+   - antd mock：学历、可搜索的学校都选中，回读值正确
+   - element mock 同上
+
+   所有用例都要求提交计数为 0、页面上没有残留打开的弹层。
+4. `npm run smoke`、`npm run build`、`npm run e2e` 全绿；build 后 grep dist，无 CDN 或远程 URL。
+5. 无新增权限：manifest 的 `permissions` 和 `host_permissions` 和 0.8.0 一致。
+6. README 补「迭代 9 新增」一节；REAL-SITE-MATRIX 补组件库行；版本号改成 0.9.0。
