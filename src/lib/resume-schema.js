@@ -22,7 +22,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  var RESUME_VERSION = 2;
+  var RESUME_VERSION = 3;
 
   var CUSTOM_KEY_MAX = 40;
   var CUSTOM_LABEL_MAX = 40;
@@ -87,6 +87,36 @@
     degree: ['education'],
     experience_years: ['work_years'],
     work_years: ['experience_years']
+  };
+
+  /**
+   * 迭代 9（schema v3）：多段经历模型。
+   *
+   * - 三个模块：education / work（含实习）/ project。
+   * - 每个模块最多 SECTION_MAX_RECORDS 条，每条带稳定 id。
+   * - 日期统一 YYYY-MM；end 额外允许 'present'（至今）。
+   * - v2 的单值 key（school / major / degree / graduation_year）是 education[0].* 的别名，
+   *   因此 FIELD_KEY_ALIASES（education ↔ degree）与既有用户规则都不受影响。
+   */
+  var SECTION_MODULES = ['education', 'work', 'project'];
+  var SECTION_MAX_RECORDS = 10;
+  var SECTION_VALUE_MAX = 2000;
+
+  var SECTION_FIELDS = {
+    education: ['school', 'major', 'degree', 'start', 'end', 'gpa'],
+    work: ['company', 'title', 'start', 'end', 'description'],
+    project: ['name', 'role', 'start', 'end', 'description']
+  };
+
+  var SECTION_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+  /** v2 单值 key → sections.education[0].* 的别名 */
+  var SECTION_ALIASES = {
+    school: { module: 'education', field: 'school' },
+    major: { module: 'education', field: 'major' },
+    degree: { module: 'education', field: 'degree' },
+    education: { module: 'education', field: 'degree' },
+    graduation_year: { module: 'education', field: 'end' }
   };
 
   /** options 页的表单配置（顺序即渲染顺序） */
@@ -209,6 +239,8 @@
       version: RESUME_VERSION,
       basics: basics,
       customFields: [],
+      // 迭代 9：多段经历（教育 / 实习工作 / 项目）
+      sections: { education: [], work: [], project: [] },
       updatedAt: null,
       // 迭代 3：用户手改过 fullName 后不再被「姓 + 名」自动覆盖
       fullNameManual: false,
@@ -323,6 +355,115 @@
     return { fields: fields, warnings: warnings };
   }
 
+  /* ------------------------------------------------------------ 迭代 9：sections 迁移 */
+
+  /** 「毕业年份」这类单值年份 → YYYY-06（中国校招默认 6 月毕业） */
+  function yearToMonth(value) {
+    var text = sanitizeText(value);
+    var match = /(19|20)\d{2}/.exec(text);
+    return match ? match[0] + '-06' : '';
+  }
+
+  /** 读取 v2 单值 key（school / major / degree / education / graduation_year） */
+  function legacyEducationValues(resume) {
+    function pick(key) {
+      return sanitizeText(customFieldValue(resume, key));
+    }
+    return {
+      school: pick('school'),
+      major: pick('major'),
+      degree: pick('degree') || pick('education'),
+      graduationYear: pick('graduation_year')
+    };
+  }
+
+  function hasLegacyEducation(legacy) {
+    return !!(legacy.school || legacy.major || legacy.degree || legacy.graduationYear);
+  }
+
+  function buildLegacyEducationRecord(legacy) {
+    return {
+      id: 'edu-1',
+      school: legacy.school,
+      major: legacy.major,
+      degree: legacy.degree,
+      start: '',
+      end: yearToMonth(legacy.graduationYear),
+      gpa: ''
+    };
+  }
+
+  function sectionFieldKeys(module) {
+    return SECTION_FIELDS[module] || [];
+  }
+
+  function nextSectionId(module, usedIds) {
+    var prefix = module === 'education' ? 'edu' : module === 'work' ? 'work' : 'proj';
+    var n = 1;
+    while (Object.prototype.hasOwnProperty.call(usedIds, prefix + '-' + n)) n++;
+    return prefix + '-' + n;
+  }
+
+  /**
+   * 形状归一：只保留本模块字段、补齐稳定 id、截断到 SECTION_MAX_RECORDS 条。
+   * 合法性（条数上限、日期格式、字段长度）由 validateSections 负责报错。
+   */
+  function migrateSectionRecords(module, rawList) {
+    var fields = sectionFieldKeys(module);
+    var list = Array.isArray(rawList) ? rawList : [];
+    var out = [];
+    var usedIds = Object.create(null);
+
+    // 先登记已有 id，避免新生成的 id 与已有 id 撞车
+    for (var i = 0; i < list.length && i < SECTION_MAX_RECORDS; i++) {
+      var item = list[i];
+      if (isPlainObject(item) && typeof item.id === 'string') {
+        var existingId = sanitizeText(item.id);
+        if (existingId) usedIds[existingId] = true;
+      }
+    }
+
+    for (var j = 0; j < list.length && j < SECTION_MAX_RECORDS; j++) {
+      var raw = list[j];
+      if (!isPlainObject(raw)) continue;
+      var record = { id: typeof raw.id === 'string' ? sanitizeText(raw.id) : '' };
+      for (var f = 0; f < fields.length; f++) {
+        var key = fields[f];
+        var value = raw[key];
+        record[key] =
+          typeof value === 'string'
+            ? sanitizeText(value)
+            : typeof value === 'number' && isFinite(value)
+              ? String(value)
+              : '';
+      }
+      if (!record.id) record.id = nextSectionId(module, usedIds);
+      usedIds[record.id] = true;
+      out.push(record);
+    }
+    return out;
+  }
+
+  /**
+   * 归一化 sections，并完成 v2 → v3 的 education[0] 播种。
+   * 播种只在 education 为空时发生（幂等）：v3 再迁移一次不会重复播种。
+   */
+  function migrateSections(raw, resume) {
+    var rawSections = isPlainObject(raw) ? raw : {};
+    var education = migrateSectionRecords('education', rawSections.education);
+    var work = migrateSectionRecords('work', rawSections.work);
+    var project = migrateSectionRecords('project', rawSections.project);
+
+    if (resume && education.length === 0) {
+      var legacy = legacyEducationValues(resume);
+      if (hasLegacyEducation(legacy)) {
+        education = [buildLegacyEducationRecord(legacy)];
+      }
+    }
+
+    return { education: education, work: work, project: project };
+  }
+
   /**
    * 容错迁移：把 v1 扁平结构（{name, email, ...}）或残缺结构补成当前 schema。
    * 不做类型校验，校验由 validateResume 负责。
@@ -377,7 +518,76 @@
     out.customFields = migrateCustomFields(raw.customFields);
     out.fullNameManual = raw.fullNameManual === true;
     out.presetsSeeded = raw.presetsSeeded === true;
+    out.sections = migrateSections(raw.sections, out);
     return out;
+  }
+
+  /* ------------------------------------------------------------ 迭代 9：sections 校验 */
+
+  function validateSectionDate(value, allowPresent) {
+    var text = sanitizeText(value);
+    if (!text) return true;
+    if (allowPresent && text === 'present') return true;
+    return SECTION_DATE_RE.test(text);
+  }
+
+  /**
+   * 严格校验 sections：条数上限、日期格式、字段长度。
+   * 只报错不截断（迁移函数已做形状归一），让调用方看到具体是哪一条不合法。
+   */
+  function validateSections(raw) {
+    var errors = [];
+    if (raw === undefined || raw === null) return { errors: errors };
+    if (!isPlainObject(raw)) {
+      errors.push('sections 必须是对象');
+      return { errors: errors };
+    }
+
+    var labels = { education: '教育经历', work: '实习/工作经历', project: '项目经历' };
+    for (var m = 0; m < SECTION_MODULES.length; m++) {
+      var module = SECTION_MODULES[m];
+      var label = labels[module];
+      var list = raw[module];
+      if (list === undefined || list === null) continue;
+      if (!Array.isArray(list)) {
+        errors.push('sections.' + module + ' 必须是数组');
+        continue;
+      }
+      if (list.length > SECTION_MAX_RECORDS) {
+        errors.push(label + '最多 ' + SECTION_MAX_RECORDS + ' 条，当前 ' + list.length + ' 条');
+      }
+      var fields = SECTION_FIELDS[module];
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        var where = label + '第 ' + (i + 1) + ' 条';
+        if (!isPlainObject(item)) {
+          errors.push(where + '不是对象');
+          continue;
+        }
+        for (var f = 0; f < fields.length; f++) {
+          var key = fields[f];
+          var value = item[key];
+          if (value === undefined || value === null) continue;
+          if (typeof value !== 'string' && typeof value !== 'number') {
+            errors.push(where + '.' + key + ' 必须是字符串');
+            continue;
+          }
+          var text = typeof value === 'number' ? String(value) : value;
+          if (key === 'start') {
+            if (!validateSectionDate(text, false)) {
+              errors.push(where + '.start 需为 YYYY-MM');
+            }
+          } else if (key === 'end') {
+            if (!validateSectionDate(text, true)) {
+              errors.push(where + '.end 需为 YYYY-MM 或 present');
+            }
+          } else if (text.length > SECTION_VALUE_MAX) {
+            errors.push(where + '.' + key + ' 不能超过 ' + SECTION_VALUE_MAX + ' 字符');
+          }
+        }
+      }
+    }
+    return { errors: errors };
   }
 
   /**
@@ -411,6 +621,8 @@
     if (raw.customFields !== undefined && raw.customFields !== null && !Array.isArray(raw.customFields)) {
       errors.push('customFields 必须是数组');
     }
+
+    errors = errors.concat(validateSections(raw.sections).errors);
 
     var resume = migrateResume(raw);
     var customs = validateCustomFields(raw.customFields);
@@ -462,6 +674,15 @@
     return '';
   }
 
+  /** 迭代 9：把单值 key（school / major / degree / education / graduation_year）映射到 education[0].* */
+  function sectionAliasValue(resume, fieldKey) {
+    var spec = SECTION_ALIASES[fieldKey];
+    if (!spec || !isPlainObject(resume) || !isPlainObject(resume.sections)) return '';
+    var list = resume.sections[spec.module];
+    if (!Array.isArray(list) || !isPlainObject(list[0])) return '';
+    return sanitizeText(list[0][spec.field]);
+  }
+
   /** 取某个字段最终要填入的值（含组合/回退规则） */
   function resolveValue(resume, fieldKey) {
     if (!isPlainObject(resume)) return '';
@@ -485,8 +706,10 @@
         // 自定义 key 只从 customFields 取值，绝不回落到 basics 的同名字段
         if (isBuiltinFieldKey(fieldKey)) {
           v = basics[fieldKey];
-        } else if (Array.isArray(resume.customFields)) {
-          v = sanitizeText(customFieldValue(resume, fieldKey));
+        } else {
+          // 迭代 9：school / major / degree / education / graduation_year 是 education[0].* 的别名
+          v = sectionAliasValue(resume, fieldKey);
+          if (!v) v = sanitizeText(customFieldValue(resume, fieldKey));
           // 迭代 5：education ↔ degree、experience_years ↔ work_years 双向兼容
           if (!v) {
             var aliases = FIELD_KEY_ALIASES[fieldKey] || [];
@@ -559,6 +782,14 @@
     migrateResume: migrateResume,
     validateCustomFields: validateCustomFields,
     validateResume: validateResume,
+    SECTION_MODULES: SECTION_MODULES,
+    SECTION_MAX_RECORDS: SECTION_MAX_RECORDS,
+    SECTION_VALUE_MAX: SECTION_VALUE_MAX,
+    SECTION_FIELDS: SECTION_FIELDS,
+    SECTION_DATE_RE: SECTION_DATE_RE,
+    SECTION_ALIASES: SECTION_ALIASES,
+    migrateSections: migrateSections,
+    validateSections: validateSections,
     hasAnyData: hasAnyData,
     resolveValue: resolveValue,
     exportJSON: exportJSON,
