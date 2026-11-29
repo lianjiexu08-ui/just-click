@@ -224,6 +224,60 @@ test('applyAiRows：预览里手改的非法日期被跳过，不拖垮整次写
   assert.ok(result.skipped.some((s) => /日期需为 YYYY-MM/.test(s.reason)));
 });
 
+test('previewSectionRows：同校本硕两段经历 claimed 去重，不都挤进第 1 条', () => {
+  const resume = S.createEmptyResume();
+  resume.sections.education = [{ id: 'edu-1', school: '清华大学', major: '', degree: '', start: '', end: '', gpa: '' }];
+  const rows = AI.previewSectionRows(
+    {
+      education: [
+        { school: '清华大学', degree: '本科', start: '2017-09', end: '2021-06' },
+        { school: '清华大学', degree: '硕士', start: '2021-09', end: '2024-06' }
+      ]
+    },
+    resume
+  );
+  const groups = new Set(rows.map((r) => r.groupLabel));
+  assert.ok(groups.has('教育经历 › 第 1 条'), '本科应合并到已有记录');
+  assert.ok(groups.has('教育经历 › 第 2 条（新增）'), '硕士应作为新记录');
+  const keys = rows.map((r) => r.key);
+  assert.equal(new Set(keys).size, keys.length, '预览行 key 不应重复');
+});
+
+test('applyAiRows：同校本硕两段经历写入两条记录', () => {
+  const resume = S.createEmptyResume();
+  resume.sections.education = [{ id: 'edu-1', school: '清华大学', major: '', degree: '', start: '', end: '', gpa: '' }];
+  const rows = AI.previewSectionRows(
+    {
+      education: [
+        { school: '清华大学', degree: '本科', start: '2017-09', end: '2021-06' },
+        { school: '清华大学', degree: '硕士', start: '2021-09', end: '2024-06' }
+      ]
+    },
+    resume
+  );
+  const result = AI.applyAiRows(resume, rows, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.resume.sections.education.length, 2);
+  assert.equal(result.resume.sections.education[0].degree, '本科');
+  assert.equal(result.resume.sections.education[1].degree, '硕士');
+});
+
+test('applyAiRows：落盘时按 recordId 重定位，不因预览期间删记录按下标写错', () => {
+  const resume = S.createEmptyResume();
+  resume.sections.education = [
+    { id: 'edu-a', school: '北大', major: '', degree: '本科', start: '', end: '', gpa: '' },
+    { id: 'edu-b', school: '清华', major: '', degree: '本科', start: '', end: '', gpa: '' }
+  ];
+  const rows = AI.previewSectionRows({ education: [{ school: '清华', degree: '本科', major: '计算机' }] }, resume);
+  // 模拟预览期间删掉第 1 条（edu-a），清华从 index 1 变成 index 0
+  resume.sections.education = resume.sections.education.slice(1);
+  const result = AI.applyAiRows(resume, rows, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.resume.sections.education.length, 1);
+  assert.equal(result.resume.sections.education[0].school, '清华', '应按 recordId 定位到清华，而不是写进下标 0');
+  assert.equal(result.resume.sections.education[0].major, '计算机');
+});
+
 test('normalizeMonth：常见日期写法归一为 YYYY-MM', () => {
   assert.equal(AI.normalizeMonth('2021-09'), '2021-09');
   assert.equal(AI.normalizeMonth('2021/9'), '2021-09');

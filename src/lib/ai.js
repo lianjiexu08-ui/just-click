@@ -598,7 +598,9 @@
   /**
    * 把 AI 抽到的多段经历摊平成预览行，按「模块 › 第 i 条」分组。
    * 先用主键（学校/公司/项目名）匹配已有记录，命中才做字段级合并；
-   * 未命中按新记录追加，分组头标「新增」。每行带 section: {module, index, field, isNew, overflow}。
+   * 每条已有记录最多被认领一次（claimed 去重），未命中按新记录追加。
+   * 每行带 section: {module, index, field, isNew, recordId, newOrdinal, overflow}，
+   * 落盘时按 recordId / newOrdinal 重新定位，避免预览期间增删记录导致按下标写错。
    */
   function previewSectionRows(sections, resume) {
     var modules = sectionModules();
@@ -610,7 +612,8 @@
       var existing = Array.isArray(resumeSections[module]) ? resumeSections[module] : [];
       var list = isPlainObject(sections) && Array.isArray(sections[module]) ? sections[module] : [];
       var fields = sectionFieldsOf(module);
-      var nextNewIndex = existing.length;
+      var claimed = Object.create(null);
+      var nextNewOrdinal = 0;
 
       for (var i = 0; i < list.length; i++) {
         var record = list[i];
@@ -618,14 +621,18 @@
 
         var matchedIndex = -1;
         for (var e = 0; e < existing.length; e++) {
+          if (claimed[e]) continue;
           if (recordsMatch(module, record, existing[e])) {
             matchedIndex = e;
+            claimed[e] = true;
             break;
           }
         }
         var isNew = matchedIndex === -1;
-        var displayIndex = isNew ? nextNewIndex : matchedIndex;
-        if (isNew) nextNewIndex++;
+        var displayIndex = isNew ? existing.length + nextNewOrdinal : matchedIndex;
+        var newOrdinal = isNew ? nextNewOrdinal : 0;
+        if (isNew) nextNewOrdinal++;
+        var recordId = isNew ? null : typeof existing[matchedIndex].id === 'string' ? existing[matchedIndex].id : null;
         var overLimit = displayIndex >= maxRecords;
         var groupLabel =
           sectionLabel(module) +
@@ -654,6 +661,8 @@
               index: displayIndex,
               field: field,
               isNew: isNew,
+              recordId: recordId,
+              newOrdinal: newOrdinal,
               overflow: overLimit
             }
           });
@@ -750,6 +759,9 @@
     }
     if (!Array.isArray(target.customFields)) target.customFields = [];
 
+    // 迭代 9：新增记录按模块追加时的基准下标（首次遇到该模块的新记录时锁定）
+    var sectionAppendBase = Object.create(null);
+
     var list = Array.isArray(rows) ? rows : [];
     for (var i = 0; i < list.length; i++) {
       var row = list[i];
@@ -774,6 +786,34 @@
           result.skipped.push({ key: rowKey, reason: '超过每模块 ' + sectionMaxRecords() + ' 条上限' });
           continue;
         }
+
+        // 落盘时重新定位：合并行按 recordId 找，新增行按 base+newOrdinal 追加，避免预览期间增删记录后按下标写错
+        var secIndex;
+        if (sec.isNew === true) {
+          if (!hasOwn(sectionAppendBase, sec.module)) {
+            var modBase = Array.isArray(target.sections[sec.module]) ? target.sections[sec.module] : [];
+            sectionAppendBase[sec.module] = modBase.length;
+          }
+          secIndex = sectionAppendBase[sec.module] + sec.newOrdinal;
+        } else {
+          secIndex = -1;
+          var modList = Array.isArray(target.sections[sec.module]) ? target.sections[sec.module] : [];
+          for (var q = 0; q < modList.length; q++) {
+            if (modList[q] && modList[q].id === sec.recordId) {
+              secIndex = q;
+              break;
+            }
+          }
+          if (secIndex === -1) {
+            result.skipped.push({ key: rowKey, reason: '目标记录已不存在（预览期间被删除）' });
+            continue;
+          }
+        }
+        if (secIndex >= sectionMaxRecords()) {
+          result.skipped.push({ key: rowKey, reason: '超过每模块 ' + sectionMaxRecords() + ' 条上限' });
+          continue;
+        }
+
         var secValue = value;
         if (sec.field === 'start' || sec.field === 'end') {
           secValue = normalizeSectionDate(value, sec.field === 'end');
@@ -782,12 +822,12 @@
             continue;
           }
         }
-        var existingSection = sectionValue(target, sec.module, sec.index, sec.field);
+        var existingSection = sectionValue(target, sec.module, secIndex, sec.field);
         if (existingSection && row.overwrite !== true) {
           result.kept.push({ key: rowKey, existing: existingSection });
           continue;
         }
-        var secWritten = setSectionValue(target, sec.module, sec.index, sec.field, secValue);
+        var secWritten = setSectionValue(target, sec.module, secIndex, sec.field, secValue);
         if (!secWritten.ok) {
           result.skipped.push({ key: rowKey, reason: secWritten.reason || '写入失败' });
           continue;
