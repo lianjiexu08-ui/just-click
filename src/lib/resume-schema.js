@@ -748,6 +748,64 @@
     return JSON.stringify(out, null, 2);
   }
 
+  /* ------------------------------------------------------------ 迭代 9：日期字段格式化 */
+
+  /**
+   * 把简历里的日期值解析成 {year, month}。
+   * 只接受 YYYY-MM；present（至今）与非法值一律返回 null，由调用方决定怎么处理。
+   */
+  function parseYearMonth(value) {
+    var text = sanitizeText(value);
+    if (!text || text.toLowerCase() === 'present') return null;
+    var match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(text);
+    if (!match) return null;
+    return { year: match[1], month: match[2] };
+  }
+
+  /** 从 placeholder 里识别文本型日期框的格式；不认识返回 null */
+  function detectDateFormat(placeholder) {
+    var ph = typeof placeholder === 'string' ? placeholder : '';
+    if (!ph) return null;
+    if (/YYYY\s*年/.test(ph)) return 'YYYY年MM月';
+    if (ph.indexOf('YYYY/MM') !== -1 || ph.indexOf('YYYY/M') !== -1) return 'YYYY/MM';
+    if (ph.indexOf('YYYY.MM') !== -1 || ph.indexOf('YYYY.M') !== -1) return 'YYYY.MM';
+    if (ph.indexOf('YYYY-MM') !== -1) return 'YYYY-MM';
+    return null;
+  }
+
+  /**
+   * 纯函数：按 placeholder 判断文本型日期框的格式，把 YYYY-MM 转成对应写法。
+   * 支持 YYYY-MM / YYYY/MM / YYYY.MM / YYYY年MM月；present 或非法值返回空串。
+   */
+  function formatDateFor(placeholder, value) {
+    var parsed = parseYearMonth(value);
+    if (!parsed) return '';
+    var format = detectDateFormat(placeholder);
+    if (format === 'YYYY/MM') return parsed.year + '/' + parsed.month;
+    if (format === 'YYYY.MM') return parsed.year + '.' + parsed.month;
+    if (format === 'YYYY年MM月') return parsed.year + '年' + parsed.month + '月';
+    return parsed.year + '-' + parsed.month;
+  }
+
+  /** 原生 type=month / type=date：month 写 YYYY-MM，date 写 YYYY-MM-01 */
+  function formatDateForNative(type, value) {
+    var parsed = parseYearMonth(value);
+    if (!parsed) return '';
+    var t = typeof type === 'string' ? type.toLowerCase() : '';
+    if (t === 'date') return parsed.year + '-' + parsed.month + '-01';
+    return parsed.year + '-' + parsed.month;
+  }
+
+  /** placeholder 是否声明了日期格式（用于判断文本框是不是日期框） */
+  function isDateFormatPlaceholder(placeholder) {
+    return detectDateFormat(placeholder) !== null;
+  }
+
+  /** 经历 end 的「至今」：不写值，进待填 */
+  function isPresentDate(value) {
+    return sanitizeText(value).toLowerCase() === 'present';
+  }
+
   /**
    * 从 JSON 文本导入。
    * @returns {{ok: boolean, resume: object|null, errors: string[], warnings: string[]}}
@@ -810,6 +868,10 @@
     validateSections: validateSections,
     hasAnyData: hasAnyData,
     resolveValue: resolveValue,
+    formatDateFor: formatDateFor,
+    formatDateForNative: formatDateForNative,
+    isDateFormatPlaceholder: isDateFormatPlaceholder,
+    isPresentDate: isPresentDate,
     exportJSON: exportJSON,
     importJSON: importJSON
   };
