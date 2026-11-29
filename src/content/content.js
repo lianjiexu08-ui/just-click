@@ -356,9 +356,12 @@
 
     // 结构指纹的 label 缓存只在本次收集内有效（不跨消息缓存元素信息）
     signatureLabelCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var widgetRootSelector = window.JC && window.JC.WIDGET_ROOT_SELECTOR;
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i];
       if (!entry || !entry.el) continue;
+      // 迭代 9B：组件下拉内部的原生 input（搜索框 / 只读展示框）归组件驱动，不当普通文本框写值
+      if (widgetRootSelector && insideWidget(entry.el, widgetRootSelector)) continue;
       var desc = descriptorFor(entry.el, entry);
       if (!desc.fillable) continue;
       var tag = (entry.el.tagName || '').toLowerCase();
@@ -371,8 +374,95 @@
       });
       descriptors.push(desc);
     }
+    collectWidgets(fillables, descriptors);
     signatureLabelCache = null;
     return { fillables: fillables, descriptors: descriptors };
+  }
+
+  /* ------------------------------------------------ 组件库下拉（迭代 9B） */
+
+  function insideWidget(el, selector) {
+    try {
+      return !!(el.closest && el.closest(selector));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 组件根内部子孙的 class（最多 12 个节点），给 detectWidget 区分版本用 */
+  function widgetInnerClass(root) {
+    var parts = [];
+    var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (var i = 0; i < nodes.length && i < 12; i++) {
+      var cls = nodes[i].getAttribute && nodes[i].getAttribute('class');
+      if (cls) parts.push(String(cls).toLowerCase());
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 400);
+  }
+
+  /** 组件下拉的题干：内部 input 的 label[for] → 表单项 label → 前置兄弟文本 */
+  function widgetLabelFor(root) {
+    var inner = root.querySelector ? root.querySelector('input') : null;
+    var label = inner ? labelTextFor(inner) : '';
+    if (!label) label = labelTextFor(root);
+    if (!label && root.closest) {
+      var item = root.closest('.ant-form-item, .el-form-item, .ant-legacy-form-item');
+      var node = item ? item.querySelector('label, .ant-form-item-label, .el-form-item__label') : null;
+      if (node) label = textOf(node);
+    }
+    if (!label) label = nearbyTextFor(root);
+    return label;
+  }
+
+  function collectWidgets(fillables, descriptors) {
+    var api = window.JC;
+    if (!api || typeof api.detectWidget !== 'function' || !api.WIDGET_ROOT_SELECTOR) return;
+    if (typeof api.driveWidget !== 'function') return;
+    var roots = [];
+    try {
+      roots = document.querySelectorAll(api.WIDGET_ROOT_SELECTOR);
+    } catch (e) {
+      roots = [];
+    }
+    for (var i = 0; i < roots.length; i++) {
+      var root = roots[i];
+      // 嵌套命中（组件根里又有同类 class）只取最外层
+      if (root.parentElement && insideWidget(root.parentElement, api.WIDGET_ROOT_SELECTOR)) continue;
+      if (!isVisibleForManual(root)) continue;
+      var inner = root.querySelector('input');
+      var desc = {
+        tag: 'select',
+        type: 'select',
+        id: root.id || (inner && inner.id) || '',
+        name: (root.getAttribute('name') || (inner && inner.getAttribute('name')) || ''),
+        placeholder: (inner && inner.getAttribute('placeholder')) || textOf(root.querySelector('[class*="placeholder"]')) || '',
+        ariaLabel: root.getAttribute('aria-label') || (inner && inner.getAttribute('aria-label')) || '',
+        title: root.getAttribute('title') || '',
+        className: typeof root.className === 'string' ? root.className : '',
+        widgetClass: widgetInnerClass(root),
+        containerClass: containerClassFor(root),
+        dataAutomationId: '',
+        labelText: widgetLabelFor(root),
+        nearbyText: '',
+        fillable: true,
+        sectionTitle: sectionTitleFor(root),
+        containerSignature: '',
+        containerOrdinal: 0,
+        shadowPath: ''
+      };
+      var adapter = api.detectWidget(desc);
+      if (!adapter) continue;
+      var containerInfo = recordContainerInfo(root);
+      if (containerInfo) {
+        desc.containerSignature = containerInfo.signature;
+        desc.containerOrdinal = containerInfo.ordinal;
+      }
+      desc.widgetKind = adapter.kind;
+      // 打分只看站点语义 class：组件库样式类（如 ant-select-show-search）不参与，避免误触拒绝词
+      if (typeof api.semanticClassName === 'function') desc.className = api.semanticClassName(desc.className);
+      fillables.push({ el: root, path: '', inShadow: false, tag: 'select', type: 'select', widget: adapter });
+      descriptors.push(desc);
+    }
   }
 
   /**
@@ -646,6 +736,7 @@
     var shadowFields = 0;
     var shadowScanned = 0;
     var presentMissing = [];
+    var widgetQueue = [];
 
     for (var s = 0; s < collected.fillables.length; s++) {
       if (collected.fillables[s] && collected.fillables[s].inShadow) shadowScanned++;
@@ -666,6 +757,12 @@
       // 经历 end = 至今（present）：不写值，进待填
       if (window.JC && typeof window.JC.isPresentDate === 'function' && window.JC.isPresentDate(a.value)) {
         presentMissing.push({ key: a.key, label: a.label });
+        continue;
+      }
+
+      // 迭代 9B：组件下拉交给 widget-driver 异步驱动（交互只发生在 widget-driver.js）
+      if (fillable.widget) {
+        widgetQueue.push({ a: a, fillable: fillable });
         continue;
       }
 
@@ -710,6 +807,41 @@
       }
     }
 
+    function recordFilled(a, fillable, el) {
+      highlight(el);
+      filledLabels.push(a.label);
+      var item = { key: a.key, label: a.label, value: a.value };
+      if (fillable.widget) item.widget = fillable.widget.kind;
+      filledItems.push(item);
+      if (filledKeys.indexOf(a.key) === -1) filledKeys.push(a.key);
+      if (a.ruleId && ruleHits.indexOf(a.ruleId) === -1) ruleHits.push(a.ruleId);
+    }
+
+    if (!widgetQueue.length) return finalizeFill();
+
+    // 组件下拉逐个串行驱动：同一时刻页面上最多一个由我们打开的弹层
+    var chain = Promise.resolve();
+    widgetQueue.forEach(function (job) {
+      chain = chain.then(function () {
+        var root = job.fillable.el;
+        if (!root || !root.isConnected) {
+          failures.push(job.a.label);
+          return null;
+        }
+        return window.JC.driveWidget(root, job.fillable.widget, job.a.value).then(
+          function (res) {
+            if (res && res.ok) recordFilled(job.a, job.fillable, root);
+            else failures.push(job.a.label);
+          },
+          function () {
+            failures.push(job.a.label);
+          }
+        );
+      });
+    });
+    return chain.then(finalizeFill);
+
+    function finalizeFill() {
     var missing = presentMissing
       .map(function (m) { return m.label; })
       .concat(plan.missing.map(function (m) { return m.label; }));
@@ -764,6 +896,7 @@
       viaShadow: shadowFields > 0,
       sectionNotFilled: plan.sectionNotFilled || []
     };
+    }
   }
 
   /* ---------------------------------------------------------- 增量补填（迭代 3） */
@@ -810,7 +943,11 @@
         url: location.href
       });
       if (plan.assignments.length) {
-        el = resolveFillable(collected.fillables[plan.assignments[0].index]);
+        var oneFillable = collected.fillables[plan.assignments[0].index];
+        if (oneFillable && oneFillable.widget) {
+          return { ok: false, error: '组件下拉请用「一键填充」', filled: 0, submitted: false };
+        }
+        el = resolveFillable(oneFillable);
       }
     }
 
@@ -934,10 +1071,18 @@
 
     if (message.type === 'JC_FILL') {
       try {
-        sendResponse(runFill(message.resume, message.rules, message.url, {
+        var outcome = runFill(message.resume, message.rules, message.url, {
           dryRun: message.dryRun === true,
           excludeKeys: Array.isArray(message.excludeKeys) ? message.excludeKeys : []
-        }));
+        });
+        if (outcome && typeof outcome.then === 'function') {
+          // 迭代 9B：有组件下拉时异步应答
+          outcome.then(sendResponse, function (err) {
+            sendResponse({ ok: false, error: String((err && err.message) || err), filled: 0, filledLabels: [], missing: [], notFound: [] });
+          });
+          return true;
+        }
+        sendResponse(outcome);
       } catch (e) {
         sendResponse({ ok: false, error: String(e && e.message || e), filled: 0, filledLabels: [], missing: [], notFound: [] });
       }

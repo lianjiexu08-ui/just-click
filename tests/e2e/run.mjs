@@ -90,6 +90,23 @@ function buildSectionResume() {
 
 const SECTION_RESUME = buildSectionResume();
 
+/** 迭代 9B：组件下拉用例——教育经历 + options 页预置的学历/学校/专业自定义项（值为空，走 education[0] 别名）。 */
+function buildWidgetResume() {
+  const resume = JSON.parse(JSON.stringify(SECTION_RESUME));
+  resume.customFields = [
+    { key: 'education', label: '学历', value: '' },
+    { key: 'school', label: '学校', value: '' },
+    { key: 'major', label: '专业', value: '' }
+  ];
+  const checked = JC.validateResume(resume);
+  if (!checked.ok) {
+    throw new Error('E2E 简历不合法：' + JSON.stringify(checked.errors));
+  }
+  return checked.resume;
+}
+
+const WIDGET_RESUME = buildWidgetResume();
+
 /* -------------------------------------------------------------- 断言小工具 */
 
 function fail(message) {
@@ -570,6 +587,92 @@ async function caseDateFields() {
   return `scanned=${main.result.scanned} manualItems=${manual.length}`;
 }
 
+/** 页面上是否还有打开（可见）的组件弹层 */
+function countOpenDropdowns() {
+  const nodes = document.querySelectorAll('.ant-select-dropdown, .el-select-dropdown');
+  let open = 0;
+  for (const n of nodes) {
+    const cs = getComputedStyle(n);
+    const r = n.getBoundingClientRect();
+    if (cs.display !== 'none' && cs.visibility !== 'hidden' && (r.width > 0 || r.height > 0)) open++;
+  }
+  return open;
+}
+
+function readWidgetTexts(spec) {
+  const out = {};
+  for (const [key, sel] of Object.entries(spec)) {
+    const el = document.querySelector(sel);
+    out[key] = !el ? null : el.tagName === 'INPUT' ? el.value : (el.textContent || '').trim();
+  }
+  return out;
+}
+
+/**
+ * 迭代 9B 用例：antd v4 Select mock。
+ * 学历（普通下拉）+ 毕业学校（可搜索、无搜索词时不出选项）选中并回读；
+ * 专业没有匹配项 → 记 failure，Esc 关闭；提交计数 0，无残留弹层。
+ */
+async function caseAntdSelect() {
+  const { page, tabId, url } = await openMock(PAGES.antd);
+  const frames = await fillAllFrames(tabId, url, null, WIDGET_RESUME);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 主 frame 未返回 ok：' + JSON.stringify(main));
+
+  const texts = await page.evaluate(readWidgetTexts, {
+    degree: '#degree-select .ant-select-selection-item',
+    school: '#school-select .ant-select-selection-item',
+    major: '#major-select .ant-select-selection-item'
+  });
+  expectEqual(texts.degree, '本科', 'antd 学历回读');
+  expectEqual(texts.school, '北京大学', 'antd 可搜索学校回读');
+  expectEqual(texts.major, null, 'antd 专业没有匹配项不应被选中');
+  const values = await page.evaluate(readByIds, ['name', 'email', 'degree', 'school']);
+  expectEqual(values.name, '张三', '普通输入框姓名照常填');
+  expectEqual(values.email, 'zhangsan@example.com', '普通输入框邮箱照常填');
+  expectEqual(values.school, '', '组件内部搜索框不能被当普通文本框写值');
+
+  const res = main.result;
+  const widgetItems = (res.filledItems || []).filter((it) => it.widget === 'antd-v4');
+  expectTrue(widgetItems.length === 2, 'filledItems 里应有 2 个 antd 组件项：' + JSON.stringify(res.filledItems));
+  expectTrue((res.failures || []).some((f) => /专业/.test(f)), '专业匹配失败应记 failure：' + JSON.stringify(res.failures));
+
+  expectEqual(await page.evaluate(countOpenDropdowns), 0, '页面残留打开的 antd 弹层');
+  expectEqual(await page.evaluate(readSubmitted), 0, '「提交申请」被触发了');
+  await page.close();
+  return `学历=${texts.degree} 学校=${texts.school} failures=${(res.failures || []).join('、')}`;
+}
+
+/**
+ * 迭代 9B 用例：Element UI 2 el-select mock。
+ * 学历走同义词（本科 → 学士），学校 filterable 搜索后选中；回读 input 值；提交计数 0，无残留弹层。
+ */
+async function caseElementSelect() {
+  const { page, tabId, url } = await openMock(PAGES.element);
+  const frames = await fillAllFrames(tabId, url, null, WIDGET_RESUME);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 主 frame 未返回 ok：' + JSON.stringify(main));
+
+  const texts = await page.evaluate(readWidgetTexts, {
+    degree: '#degree-select input.el-input__inner',
+    school: '#school-select input.el-input__inner'
+  });
+  expectEqual(texts.degree, '学士', 'element 学历（同义词）回读');
+  expectEqual(texts.school, '北京大学', 'element 可搜索学校回读');
+  const values = await page.evaluate(readByIds, ['name', 'email']);
+  expectEqual(values.name, '张三', '普通输入框姓名照常填');
+  expectEqual(values.email, 'zhangsan@example.com', '普通输入框邮箱照常填');
+
+  const widgetItems = (main.result.filledItems || []).filter((it) => it.widget === 'element-ui-2');
+  expectTrue(widgetItems.length === 2, 'filledItems 里应有 2 个 element 组件项：' + JSON.stringify(main.result.filledItems));
+  expectEqual((main.result.failures || []).length, 0, 'element 不应有 failure：' + JSON.stringify(main.result.failures));
+
+  expectEqual(await page.evaluate(countOpenDropdowns), 0, '页面残留打开的 element 弹层');
+  expectEqual(await page.evaluate(readSubmitted), 0, '「提交申请」被触发了');
+  await page.close();
+  return `学历=${texts.degree} 学校=${texts.school}`;
+}
+
 const CASES = [
   { name: 'greenhouse：4 字段 + 高亮 + 开放问题留空 + 不点提交', run: caseGreenhouse },
   { name: 'Boss 直聘弹窗：姓名/手机/邮箱 + 高亮', run: caseZhipin },
@@ -582,7 +685,9 @@ const CASES = [
   { name: '迭代 9 多段经历：两个开始时间分别填对 + 路径', run: caseSections },
   { name: '迭代 9 槽位不足：1 槽位 2 条只填第 1 条并提示', run: caseSectionSlotShortage },
   { name: '迭代 9 回归：大标题带「实习」时基础字段照常填 + 两行布局不拆记录', run: caseSectionBannerRegression },
-  { name: '迭代 9 日期字段：原生 month/date 扫描 + 组件日期选择器需手动不写值', run: caseDateFields }
+  { name: '迭代 9 日期字段：原生 month/date 扫描 + 组件日期选择器需手动不写值', run: caseDateFields },
+  { name: '迭代 9B antd 下拉：学历 + 可搜索学校选中回读，无匹配记 failure，无残留弹层', run: caseAntdSelect },
+  { name: '迭代 9B element 下拉：学历同义词 + filterable 学校选中回读，无残留弹层', run: caseElementSelect }
 ];
 
 /* -------------------------------------------------------------------- 主流程 */

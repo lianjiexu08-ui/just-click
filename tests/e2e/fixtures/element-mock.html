@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Element UI Select — mock</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 32px; color: #222; }
+  form { max-width: 520px; }
+  .el-form-item { margin-bottom: 16px; }
+  .el-form-item__label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .el-select { display: block; width: 100%; position: relative; }
+  .el-input { position: relative; }
+  .el-input__inner { width: 100%; box-sizing: border-box; padding: 8px; font-size: 14px; border: 1px solid #dcdfe6; border-radius: 4px; cursor: pointer; }
+  .el-input__suffix { position: absolute; right: 8px; top: 8px; color: #999; pointer-events: none; }
+  .el-select-dropdown { position: absolute; z-index: 2001; background: #fff; border: 1px solid #e4e7ed; border-radius: 4px; box-shadow: 0 2px 12px rgba(0,0,0,.1); }
+  .el-select-dropdown__list { list-style: none; margin: 0; padding: 6px 0; }
+  .el-select-dropdown__item { padding: 0 20px; height: 34px; line-height: 34px; cursor: pointer; }
+  .el-select-dropdown__item.selected { color: #409eff; font-weight: 700; }
+  .el-select-dropdown__empty { padding: 10px; color: #999; text-align: center; }
+  button { padding: 10px 18px; font-size: 14px; border: 0; border-radius: 4px; background: #409eff; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1>Element UI 2 Select mock</h1>
+  <p>本地 E2E：手写最小 Element UI 2 el-select DOM，弹层挂 body、filterable 过滤、选中回写 input.el-input__inner。</p>
+
+  <form id="application-form" class="el-form" action="#" method="post">
+    <div class="el-form-item">
+      <label for="name" class="el-form-item__label">姓名</label>
+      <div class="el-form-item__content">
+        <div class="el-input"><input id="name" class="el-input__inner" type="text" autocomplete="off"></div>
+      </div>
+    </div>
+    <div class="el-form-item">
+      <label for="email" class="el-form-item__label">邮箱</label>
+      <div class="el-form-item__content">
+        <div class="el-input"><input id="email" class="el-input__inner" type="text" autocomplete="off"></div>
+      </div>
+    </div>
+
+    <div class="el-form-item">
+      <!-- Element 的 label[for] 指向 prop 名，不是 input id：题干只能靠 el-form-item 回溯 -->
+      <label for="degree" class="el-form-item__label">学历</label>
+      <div class="el-form-item__content">
+        <div id="degree-select" class="el-select" data-options="大专|学士|硕士|博士"></div>
+      </div>
+    </div>
+
+    <div class="el-form-item">
+      <label for="school" class="el-form-item__label">学校</label>
+      <div class="el-form-item__content">
+        <div id="school-select" class="el-select" data-filterable="1"
+             data-options="北京交通大学|北京理工大学|北京大学|北京师范大学|清华大学|复旦大学|上海交通大学|浙江大学"></div>
+      </div>
+    </div>
+
+    <button id="submit-application" type="submit">提交申请</button>
+  </form>
+
+  <script>
+    window.__submitted = 0;
+    document.getElementById('application-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      window.__submitted++;
+    });
+
+    /** 手写的 Element UI 2 el-select：click 根节点切换、filterable 时 input 即搜索框 */
+    function createSelect(root, n) {
+      var all = root.getAttribute('data-options').split('|');
+      var filterable = root.getAttribute('data-filterable') === '1';
+      var selected = '';
+      var open = false;
+      var dropdown = null;
+
+      root.innerHTML =
+        '<div class="el-input el-input--suffix">' +
+        '<input type="text" autocomplete="off" placeholder="请选择" class="el-input__inner"' + (filterable ? '' : ' readonly') + '>' +
+        '<span class="el-input__suffix"><i class="el-select__caret el-input__icon el-icon-arrow-up"></i></span>' +
+        '</div>';
+      var input = root.querySelector('input');
+
+      function render() {
+        var list = dropdown.querySelector('.el-select-dropdown__list');
+        var empty = dropdown.querySelector('.el-select-dropdown__empty');
+        list.innerHTML = '';
+        var q = filterable && open && input.value !== selected ? input.value.trim() : '';
+        var items = all.filter(function (t) { return !q || t.indexOf(q) !== -1; });
+        empty.style.display = items.length ? 'none' : 'block';
+        items.forEach(function (text) {
+          var li = document.createElement('li');
+          li.className = 'el-select-dropdown__item' + (text === selected ? ' selected' : '');
+          li.innerHTML = '<span></span>';
+          li.firstChild.textContent = text;
+          li.addEventListener('click', function (e) {
+            e.stopPropagation();
+            selected = text;
+            close();
+          });
+          list.appendChild(li);
+        });
+      }
+
+      function ensure() {
+        if (dropdown) return;
+        dropdown = document.createElement('div');
+        dropdown.className = 'el-select-dropdown el-popper';
+        dropdown.id = 'el-popper-' + n;
+        dropdown.style.display = 'none';
+        dropdown.innerHTML =
+          '<div class="el-scrollbar"><div class="el-select-dropdown__wrap el-scrollbar__wrap">' +
+          '<ul class="el-scrollbar__view el-select-dropdown__list"></ul></div></div>' +
+          '<p class="el-select-dropdown__empty" style="display:none">无匹配数据</p>';
+        document.body.appendChild(dropdown);
+      }
+
+      function show() {
+        ensure();
+        open = true;
+        var rect = root.getBoundingClientRect();
+        dropdown.style.top = (rect.bottom + window.scrollY + 4) + 'px';
+        dropdown.style.left = (rect.left + window.scrollX) + 'px';
+        dropdown.style.minWidth = rect.width + 'px';
+        render();
+        // Vue 过渡：下一帧才显示
+        setTimeout(function () { if (open) dropdown.style.display = 'block'; }, 30);
+      }
+
+      function close() {
+        open = false;
+        // 关闭时输入框恢复成真实选中值（filterable 的搜索词被丢弃）
+        input.value = selected;
+        if (dropdown) dropdown.style.display = 'none';
+      }
+
+      root.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (open) close();
+        else show();
+      });
+      input.addEventListener('input', function () {
+        if (!open) return;
+        setTimeout(render, 50);
+      });
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && open) close();
+      });
+      document.addEventListener('click', function () {
+        if (open) close();
+      });
+    }
+
+    Array.prototype.forEach.call(document.querySelectorAll('.el-select'), createSelect);
+  </script>
+</body>
+</html>
