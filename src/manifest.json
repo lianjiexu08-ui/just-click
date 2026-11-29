@@ -21,6 +21,7 @@
       "matches": ["http://*/*", "https://*/*"],
       "js": [
         "lib/resume-schema.js",
+        "lib/sections.js",
         "lib/rules.js",
         "lib/field-matcher.js",
         "lib/select-match.js",
@@ -38,6 +39,7 @@
     {
       "resources": [
         "lib/resume-schema.js",
+        "lib/sections.js",
         "lib/rules.js",
         "lib/field-matcher.js",
         "lib/shadow.js",

@@ -126,6 +126,7 @@
         if (typeof node.className === 'string') cls = node.className;
         else if (node.getAttribute) cls = node.getAttribute('class') || '';
       } catch (e) {
+        void e;
         cls = '';
       }
       if (cls) parts.push(String(cls).toLowerCase());
@@ -133,6 +134,110 @@
       node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
+
+  /* ------------------------------------------------------------ 迭代 9：模块分组 */
+
+  var SECTION_HEADING_RE = /(^|[\s_-])(title|header)([\s_-]|$)/i;
+  var SIGNATURE_SKIP_TYPES = {
+    hidden: 1, submit: 1, button: 1, reset: 1, file: 1, image: 1, checkbox: 1, radio: 1
+  };
+
+  function isSectionHeading(node) {
+    if (!node || node.nodeType !== 1) return false;
+    var tag = (node.tagName || '').toLowerCase();
+    if (tag === 'legend' || /^h[1-6]$/.test(tag)) return true;
+    var cls = '';
+    try {
+      cls = typeof node.className === 'string' ? node.className : (node.getAttribute && node.getAttribute('class')) || '';
+    } catch (e) {
+      void e;
+      cls = '';
+    }
+    return SECTION_HEADING_RE.test(cls);
+  }
+
+  /** 找 node 自身及其前面的兄弟里最近的标题（legend / h1–h6 / class 含 title|header） */
+  function sectionHeadingTextNear(node) {
+    var cursor = node;
+    var back = 0;
+    while (cursor && back < 4) {
+      if (isSectionHeading(cursor)) {
+        var text = textOf(cursor);
+        if (text) return text;
+      }
+      cursor = cursor.previousElementSibling;
+      back++;
+    }
+    return '';
+  }
+
+  /** 向上最多 6 层祖先，每层之前找最近的标题文本（sectionTitle） */
+  function sectionTitleFor(el) {
+    var node = el.parentElement;
+    var hops = 0;
+    while (node && hops < 6) {
+      var title = sectionHeadingTextNear(node);
+      if (title) return title;
+      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+      hops++;
+    }
+    return '';
+  }
+
+  /** 容器结构指纹：子控件的 tag/type 序列（跳过 hidden/按钮/文件/复选/单选） */
+  function controlsSignature(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return '';
+    var controls = container.querySelectorAll('input, select, textarea');
+    var parts = [];
+    for (var i = 0; i < controls.length; i++) {
+      var control = controls[i];
+      var tag = (control.tagName || '').toLowerCase();
+      var type = String((control.getAttribute && control.getAttribute('type')) || '').toLowerCase();
+      if (tag === 'input' && SIGNATURE_SKIP_TYPES[type]) continue;
+      parts.push(tag + ':' + type);
+    }
+    return parts.join('|');
+  }
+
+  /** 容器在其兄弟（同父、同结构指纹）里的序号 */
+  function ordinalAmongSiblings(container, signature) {
+    var parent = container && container.parentElement;
+    var ordinal = 0;
+    var total = 0;
+    if (parent && parent.children) {
+      for (var i = 0; i < parent.children.length; i++) {
+        var child = parent.children[i];
+        if (!child || child.nodeType !== 1) continue;
+        if (controlsSignature(child) === signature) {
+          total++;
+          if (child === container) ordinal = total;
+        }
+      }
+    }
+    return { total: total, ordinal: ordinal };
+  }
+
+  /**
+   * 找字段所属的「记录容器」：向上最多 6 层，取最近的一个「同父里重复出现、且结构指纹
+   * 至少含 2 个控件」的祖先。重复容器才有第 1/2/3 个槽位的概念；找不到（单条记录）时
+   * 返回 null，由 groupRecords 按单槽（index 0）处理。
+   */
+  function recordContainerInfo(el) {
+    var node = el.parentElement;
+    var hops = 0;
+    while (node && hops < 6) {
+      var signature = controlsSignature(node);
+      if (signature && signature.split('|').length >= 2) {
+        var info = ordinalAmongSiblings(node, signature);
+        if (info.total >= 2) {
+          return { signature: signature, ordinal: info.ordinal };
+        }
+      }
+      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+      hops++;
+    }
+    return null;
   }
 
   function descriptorFor(el, meta) {
@@ -153,6 +258,10 @@
       labelText: labelTextFor(el),
       nearbyText: '',
       fillable: true,
+      // 迭代 9：模块分组三属性（sectionTitle / containerSignature / containerOrdinal）
+      sectionTitle: '',
+      containerSignature: '',
+      containerOrdinal: 0,
       // 迭代 5：shadow 元素的宿主选择器链（普通 DOM 为空串）
       shadowPath: info.inShadow && info.path ? info.path : ''
     };
@@ -177,6 +286,13 @@
       return desc;
     }
     if (!desc.labelText) desc.nearbyText = nearbyTextFor(el);
+    // 迭代 9：补模块分组所需的三个属性
+    desc.sectionTitle = sectionTitleFor(el);
+    var containerInfo = recordContainerInfo(el);
+    if (containerInfo) {
+      desc.containerSignature = containerInfo.signature;
+      desc.containerOrdinal = containerInfo.ordinal;
+    }
     return desc;
   }
 
@@ -374,7 +490,8 @@
       fieldKeys: fieldKeys,
       fieldLabels: buildFieldLabels(resume),
       rules: Array.isArray(rules) ? rules : [],
-      url: typeof url === 'string' && url ? url : location.href
+      url: typeof url === 'string' && url ? url : location.href,
+      sections: resume && resume.sections ? resume.sections : null
     });
 
     // 预览确认时被用户取消勾选的 key：正式填充前从计划里剔除（值仍由引擎算，不来自预览表）
@@ -415,7 +532,8 @@
         frameUrl: location.href,
         shadowFields: 0,
         shadowScanned: shadowScannedDry,
-        viaShadow: false
+        viaShadow: false,
+        sectionNotFilled: plan.sectionNotFilled || []
       };
     }
 
@@ -481,6 +599,13 @@
     if (missing.length) detailParts.push('简历缺少：' + missing.join('、'));
     if (notFound.length) detailParts.push('页面没有：' + notFound.join('、'));
     if (failures.length) detailParts.push('填充失败：' + failures.join('、'));
+    if (Array.isArray(plan.sectionNotFilled) && plan.sectionNotFilled.length) {
+      for (var sn = 0; sn < plan.sectionNotFilled.length; sn++) {
+        if (plan.sectionNotFilled[sn] && plan.sectionNotFilled[sn].message) {
+          detailParts.push(plan.sectionNotFilled[sn].message);
+        }
+      }
+    }
 
     // 多 frame 下每个 iframe 都弹一条会糊满页面，只在本 frame 真的填了东西时提示
     if (filledLabels.length) showToast(summary, detailParts.join('；'));
@@ -503,7 +628,8 @@
       frameUrl: location.href,
       shadowFields: shadowFields,
       shadowScanned: shadowScanned,
-      viaShadow: shadowFields > 0
+      viaShadow: shadowFields > 0,
+      sectionNotFilled: plan.sectionNotFilled || []
     };
   }
 

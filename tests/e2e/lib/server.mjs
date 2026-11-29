@@ -73,5 +73,7 @@ export const PAGES = {
   greenhouse: 'greenhouse-mock.html',
   zhipin: 'zhipin-mock.html',
   workday: 'workday-shadow-mock.html',
-  iframe: 'iframe-page.html'
+  iframe: 'iframe-page.html',
+  sections: 'sections-mock.html',
+  sectionsSingle: 'sections-single-mock.html'
 };

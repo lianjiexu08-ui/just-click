@@ -131,6 +131,20 @@
     };
     report.total = report.counts.filled + report.counts.missing + report.counts.unmatched;
     if (typeof opts.scanned === 'number') report.scanned = opts.scanned;
+
+    // 迭代 9：槽位不足（页面槽位 < 简历条数）只提示、不自动加
+    if (Array.isArray(source.sectionNotFilled) && source.sectionNotFilled.length) {
+      report.sectionNotFilled = source.sectionNotFilled.map(function (item) {
+        return {
+          module: item && typeof item.module === 'string' ? item.module : '',
+          label: item && typeof item.label === 'string' && item.label ? item.label : '',
+          slots: item && typeof item.slots === 'number' ? item.slots : null,
+          records: item && typeof item.records === 'number' ? item.records : null,
+          unfilled: item && typeof item.unfilled === 'number' ? item.unfilled : 0,
+          message: item && typeof item.message === 'string' ? item.message : ''
+        };
+      });
+    }
     return report;
   }
 
@@ -195,6 +209,14 @@
     for (var n = 0; n < (data.unmatched || []).length; n++) {
       var u = data.unmatched[n];
       lines.push('- ' + u.label + (u.value ? ' = ' + u.value : ''));
+    }
+
+    if ((data.sectionNotFilled || []).length) {
+      lines.push('');
+      lines.push('【槽位不足 ' + data.sectionNotFilled.length + ' 项】');
+      for (var sf = 0; sf < data.sectionNotFilled.length; sf++) {
+        lines.push('- ' + (data.sectionNotFilled[sf].message || data.sectionNotFilled[sf].label));
+      }
     }
     return lines.join('\n');
   }
