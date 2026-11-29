@@ -30,6 +30,10 @@
   var MAX_SCORE = 3;
   var MIN_CONFIDENCE = 0.5;
 
+  function isPlainObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
   var FIELD_KEYS = [
     'fullName',
     'firstName',
@@ -83,7 +87,22 @@
       try {
         return require('./rules.js');
       } catch (e) {
-        /* ignore */
+        void e;
+      }
+    }
+    return null;
+  }
+
+  /** 模块分组纯逻辑按需取：浏览器里走 globalThis.JC，Node 里回落到 require */
+  function sectionsApi() {
+    if (typeof globalThis !== 'undefined' && globalThis.JC && typeof globalThis.JC.groupRecords === 'function') {
+      return globalThis.JC;
+    }
+    if (typeof require === 'function') {
+      try {
+        return require('./sections.js');
+      } catch (e) {
+        void e;
       }
     }
     return null;
@@ -443,6 +462,7 @@
     try {
       host = String(new URL(url).hostname || '').toLowerCase();
     } catch (e) {
+      void e;
       var m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#:]+)/i.exec(url);
       if (!m) return false;
       host = m[1].toLowerCase();
@@ -674,6 +694,214 @@
     return best;
   }
 
+  /* ------------------------------------------------------------ 迭代 9：模块组内字段词库 */
+
+  /**
+   * 模块组内的子字段词库。只在「字段已经落在某个模块组里」时参与匹配（detectSectionFieldType），
+   * 不进全局 DICTIONARY —— 这样「Company Name」这类在平铺表单里仍保持迭代 1 的旧行为，
+   * 不会因为新增 company 词条被误判。school / major / degree 与全局词库语义一致，
+   * 这里按子字段名（degree 而非 education）组织，取值直接对应 sections.education[i].degree。
+   */
+  var SECTION_DICTIONARY = {
+    school: [
+      { t: '学校', w: 2.4 },
+      { t: '毕业院校', w: 2.6 },
+      { t: '毕业学校', w: 2.6 },
+      { t: '院校', w: 2.2 },
+      { t: 'school', w: 2.2 }
+    ],
+    major: [
+      { t: '专业', w: 2.2 },
+      { t: '所学专业', w: 2.6 },
+      { t: '专业方向', w: 2.4 },
+      { t: 'major', w: 2.2 }
+    ],
+    degree: [
+      { t: '学历', w: 2.4 },
+      { t: '最高学历', w: 2.6 },
+      { t: '教育程度', w: 2.4 },
+      { t: '学位', w: 2.2 },
+      { t: 'education', w: 2.2 },
+      { t: 'degree', w: 2.2 }
+    ],
+    start: [
+      { t: '开始时间', w: 2.6 },
+      { t: '开始日期', w: 2.6 },
+      { t: '起始时间', w: 2.2 },
+      { t: '起始日期', w: 2.2 },
+      { t: 'startdate', w: 2.2 },
+      { t: 'starttime', w: 2.2 }
+    ],
+    end: [
+      { t: '结束时间', w: 2.6 },
+      { t: '结束日期', w: 2.6 },
+      { t: '终止时间', w: 2.2 },
+      { t: '终止日期', w: 2.2 },
+      { t: '毕业时间', w: 2.4 },
+      { t: 'enddate', w: 2.2 }
+    ],
+    gpa: [
+      { t: 'gpa', w: 2.6 },
+      { t: '绩点', w: 2.6 },
+      { t: '平均绩点', w: 2.6 }
+    ],
+    company: [
+      { t: '公司名称', w: 2.6 },
+      { t: '企业名称', w: 2.4 },
+      { t: '单位名称', w: 2.2 },
+      { t: '公司', w: 2.0 },
+      { t: '单位', w: 1.8 },
+      { t: 'employer', w: 2.2 }
+    ],
+    title: [
+      { t: '职位名称', w: 2.6 },
+      { t: '岗位名称', w: 2.6 },
+      { t: '职位', w: 2.2 },
+      { t: '岗位', w: 2.2 },
+      { t: '职务', w: 2.2 },
+      { t: 'jobtitle', w: 2.2 },
+      { t: 'position', w: 1.8 }
+    ],
+    description: [
+      { t: '工作描述', w: 2.6 },
+      { t: '项目描述', w: 2.6 },
+      { t: '经历描述', w: 2.6 },
+      { t: '工作内容', w: 2.4 },
+      { t: '项目内容', w: 2.4 },
+      { t: '描述', w: 2.2 },
+      { t: '职责', w: 2.2 },
+      { t: 'description', w: 2.2 }
+    ],
+    name: [
+      { t: '项目名称', w: 2.6 },
+      { t: '项目名', w: 2.4 },
+      { t: '名称', w: 1.8 },
+      { t: 'name', w: 2.0 }
+    ],
+    role: [
+      { t: '担任角色', w: 2.6 },
+      { t: '项目角色', w: 2.4 },
+      { t: '角色', w: 2.2 },
+      { t: 'role', w: 2.2 }
+    ]
+  };
+
+  var SECTION_REJECTS = {
+    school: ['学历', '专业'],
+    major: ['技能', '项目', '公司'],
+    degree: ['学校', '院校', '专业'],
+    company: ['官网', '网站', 'website', 'homepage', 'portfolio', '主页'],
+    title: ['项目名称', '公司名称'],
+    description: [],
+    name: ['公司', '学校', '网站', '职位'],
+    role: [],
+    start: [],
+    end: [],
+    gpa: []
+  };
+
+  /**
+   * 识别模块组内的一个字段。
+   * 优先级与全局识别一致：用户规则 → 站点/ATS 规则 → 模块子字段字典。
+   * 用户规则 target 允许写 `education[*].school`（解析成 module=education、field=school），
+   * 也允许写普通 key（如 school），但最终都必须落在该模块的 SECTION_FIELDS 里。
+   *
+   * @param {object} desc 字段描述符
+   * @param {{module:string, rules?:Array, url?:string}} [options]
+   */
+  function detectSectionFieldType(desc, options) {
+    if (!desc || isExcludedDescriptor(desc)) return null;
+
+    var opts = options || {};
+    var module = opts.module;
+    var S = sectionsApi();
+    if (!S) return null;
+    var allowedFields = S.fieldsForModule ? S.fieldsForModule(module) : (S.SECTION_FIELDS && S.SECTION_FIELDS[module]) || [];
+    if (!allowedFields.length) return null;
+
+    // 1. 用户规则优先
+    var R = rulesApi();
+    if (R && Array.isArray(opts.rules) && opts.rules.length) {
+      var ruleHit = R.matchUserRules(desc, opts.rules, { url: opts.url });
+      if (ruleHit) {
+        var parsed = S.parseSectionTarget ? S.parseSectionTarget(ruleHit.key) : null;
+        var field = null;
+        if (parsed) {
+          // education[*].school：模块必须对得上，否则不套用这条规则，继续往下猜
+          if (parsed.module === module) field = parsed.field;
+        } else if (allowedFields.indexOf(ruleHit.key) !== -1) {
+          field = ruleHit.key;
+        } else {
+          // 用户规则明确指向组外字段（如 email）：不在模块词库里瞎猜，
+          // 返回 null 让 buildFillPlan 回落全局路径，由全局识别按这条用户规则处理
+          return null;
+        }
+        if (field && allowedFields.indexOf(field) !== -1) {
+          return {
+            key: field,
+            confidence: 1,
+            score: MAX_SCORE,
+            attr: ruleHit.attr,
+            token: ruleHit.pattern,
+            ats: null,
+            source: 'user-rule',
+            ruleId: ruleHit.rule && ruleHit.rule.id ? ruleHit.rule.id : ''
+          };
+        }
+      }
+    }
+
+    // 2. 站点 / ATS 精确规则（模块子字段一般没有 ATS 规则，但保持优先级一致）
+    var ats = matchAts(desc, opts);
+    if (ats && allowedFields.indexOf(ats.key) !== -1) {
+      var atsHit = {
+        key: ats.key,
+        confidence: 1,
+        score: MAX_SCORE,
+        attr: ats.attr,
+        token: ats.pattern,
+        ats: ats.ats
+      };
+      if (ats.site) atsHit.site = ats.site;
+      return atsHit;
+    }
+
+    // 3. 模块子字段字典
+    var sources = collectSources(desc);
+    if (!sources.length) return null;
+
+    var best = null;
+    for (var s = 0; s < sources.length; s++) {
+      var src = sources[s];
+      var attrWeight = ATTR_WEIGHTS[src.attr] || 1;
+      for (var k = 0; k < allowedFields.length; k++) {
+        var key = allowedFields[k];
+        var dictionary = SECTION_DICTIONARY[key];
+        if (!dictionary) continue;
+        var rejects = SECTION_REJECTS[key] || [];
+        if (rejects.length && containsAny(src.norm, rejects)) continue;
+        for (var t = 0; t < dictionary.length; t++) {
+          var token = dictionary[t];
+          if (src.norm.indexOf(token.t) === -1) continue;
+          var score = attrWeight * token.w;
+          var candidate = {
+            key: key,
+            score: score,
+            confidence: Math.min(1, score / MAX_SCORE),
+            attr: src.attr,
+            token: token.t,
+            tokenLength: token.t.length,
+            ats: null
+          };
+          if (isBetter(candidate, best)) best = candidate;
+        }
+      }
+    }
+    if (!best) return null;
+    delete best.tokenLength;
+    return best;
+  }
+
   function priorityIndex(key) {
     var i = KEY_PRIORITY.indexOf(key);
     return i === -1 ? KEY_PRIORITY.length : i;
@@ -740,7 +968,7 @@
         var schema = require('./resume-schema.js');
         if (schema && schema.FIELD_KEY_ALIASES) return schema.FIELD_KEY_ALIASES;
       } catch (e) {
-        /* ignore */
+        void e;
       }
     }
     return FALLBACK_KEY_ALIASES;
@@ -779,71 +1007,154 @@
     return key;
   }
 
+  function sectionRecordCount(sections, module) {
+    if (!isPlainObject(sections)) return 0;
+    var list = sections[module];
+    return Array.isArray(list) ? list.length : 0;
+  }
+
   /**
-   * 生成填充计划：识别 + 取值 + 缺失统计。
+   * 生成填充计划：识别 + 取值 + 缺失统计（迭代 9：模块组感知）。
+   *
+   * 模块组内的字段走 detectSectionFieldType，映射到记录子字段
+   * （key 形如 education[1].start）；组外的字段照旧走 detectFieldType。
+   * 槽位不足（页面 k 个槽位 < 简历 n 条）只提示、不自动点「添加」。
+   *
    * @param {Array} descriptors
    * @param {Object} valueMap 形如 {email: 'a@b.c'}，值为空字符串表示简历里没写
-   * @param {object} [options] {fieldKeys, fieldLabels, rules, url, minConfidence}
-   * @returns {{assignments:Array, missing:Array, notFound:Array}}
+   * @param {object} [options] {fieldKeys, fieldLabels, rules, url, minConfidence, sections}
+   * @returns {{assignments:Array, missing:Array, notFound:Array, sectionNotFilled?:Array}}
    */
   function buildFillPlan(descriptors, valueMap, options) {
     var opts = options || {};
     var values = valueMap || {};
-    var matches = matchForm(descriptors, opts);
+    var minConfidence = typeof opts.minConfidence === 'number' ? opts.minConfidence : MIN_CONFIDENCE;
+
+    var S = sectionsApi();
+    var sections = isPlainObject(opts.sections) ? opts.sections : null;
+    var groups = S && sections ? S.groupRecords(descriptors) : [];
+
+    // 描述符下标 → 所属组（组内字段才走模块子字段识别）
+    var groupOf = [];
+    for (var g = 0; g < groups.length; g++) {
+      var group = groups[g];
+      for (var f = 0; f < group.fields.length; f++) {
+        var fieldIndex = descriptors.indexOf(group.fields[f]);
+        if (fieldIndex !== -1) groupOf[fieldIndex] = group;
+      }
+    }
+
+    var list = Array.isArray(descriptors) ? descriptors : [];
     var dynamicKeys = resolveFieldKeys(opts.fieldKeys);
     var assignments = [];
     var filledKeys = Object.create(null);
     var missingMap = Object.create(null);
-    var seenIndex = {};
+    // 真正被模块词库认出过字段的组才算「页面槽位」：分组误触发（字段全部回落全局）时不报槽位不足
+    var recognizedGroups = [];
 
-    for (var i = 0; i < matches.length; i++) {
-      var m = matches[i];
-      if (seenIndex[m.index]) continue;
-      // 迭代 5：key 取不到值时用别名 key（education ↔ degree / experience_years ↔ work_years）
-      var value = valueForKey(values, m.key);
-      var label = labelForOption(m.key, opts);
+    for (var i = 0; i < list.length; i++) {
+      var desc = list[i];
+      var groupFor = groupOf[i];
+      var sectionHit = null;
+      var hit;
+      var key;
+      var label;
+      var value;
+
+      var inGroup = false;
+      if (groupFor) {
+        hit = detectSectionFieldType(desc, { module: groupFor.module, rules: opts.rules, url: opts.url });
+        if (hit && hit.confidence >= minConfidence) inGroup = true;
+      }
+
+      if (inGroup) {
+        recognizedGroups.push(groupFor);
+        // 只填前 min(k, n) 条：页面槽位比简历记录多时，多出来的槽位保持空白、也不报缺数据
+        if (groupFor.index >= sectionRecordCount(sections, groupFor.module)) continue;
+        sectionHit = { module: groupFor.module, index: groupFor.index, field: hit.key };
+      } else {
+        // 组外字段，或进了组但模块词库认不出：回落原来的全局识别，结果不比分组前差
+        hit = detectFieldType(desc, opts);
+        if (!hit || hit.confidence < minConfidence) continue;
+        var target = S && sections && S.parseSectionTarget ? S.parseSectionTarget(hit.key) : null;
+        if (target) {
+          // 组外字段命中用户规则 education[*].school：没有记录序号可依，落到第 1 条（或规则里写明的那条）
+          var targetIndex = target.index === null ? 0 : target.index;
+          if (targetIndex >= sectionRecordCount(sections, target.module)) continue;
+          sectionHit = { module: target.module, index: targetIndex, field: target.field };
+        } else if (groupFor && S.isSectionAliasKey && S.isSectionAliasKey(hit.key) &&
+                   (groupFor.module !== 'education' || groupFor.index > 0)) {
+          // 第 2 条教育经历里的「学校」回落全局会取到第 1 条的值（v2 别名 school = education[0].school），
+          // 写进去就是错数据，宁可不填
+          continue;
+        }
+      }
+
+      if (sectionHit) {
+        key = sectionHit.module + '[' + sectionHit.index + '].' + sectionHit.field;
+        label = S.recordPath(sectionHit.module, sectionHit.index, sectionHit.field);
+        value = S.sectionFieldValue(sections, sectionHit.module, sectionHit.index, sectionHit.field);
+      } else {
+        key = hit.key;
+        label = labelForOption(hit.key, opts);
+        value = valueForKey(values, hit.key);
+      }
+
       if (!value) {
         // 页面上认出了字段，但简历里没写 -> 记为「缺数据」
-        if (!missingMap[m.key]) missingMap[m.key] = { key: m.key, label: label, reason: 'no-value' };
+        if (!missingMap[key]) missingMap[key] = { key: key, label: label, reason: 'no-value' };
         continue;
       }
-      seenIndex[m.index] = true;
-      filledKeys[m.key] = true;
-      var mAliases = aliasesFor(m.key);
-      for (var ma = 0; ma < mAliases.length; ma++) filledKeys[mAliases[ma]] = true;
+
+      filledKeys[key] = true;
+      // 填了 education[0].* 后，对应的 v2 单值别名 key（school/major/degree/…）也算已填
+      if (sectionHit) {
+        var sectionAliases = S.sectionFlatAliases(sectionHit.module, sectionHit.index, sectionHit.field);
+        for (var sa = 0; sa < sectionAliases.length; sa++) filledKeys[sectionAliases[sa]] = true;
+      } else {
+        // 只有平铺 key 才需要标记别名（组内 key 是记录子字段路径，没有别名）
+        var mAliases = aliasesFor(hit.key);
+        for (var ma = 0; ma < mAliases.length; ma++) filledKeys[mAliases[ma]] = true;
+      }
+
       var assignment = {
-        index: m.index,
-        key: m.key,
+        index: i,
+        key: key,
         label: label,
         value: value,
-        confidence: m.confidence,
-        ats: m.ats || null
+        confidence: hit.confidence,
+        ats: hit.ats || null
       };
-      if (m.source === 'user-rule') {
+      if (hit.source === 'user-rule') {
         assignment.source = 'user-rule';
-        assignment.ruleId = m.ruleId || null;
+        assignment.ruleId = hit.ruleId || null;
       }
       assignments.push(assignment);
     }
 
     var missing = [];
-    for (var k in missingMap) {
-      if (Object.prototype.hasOwnProperty.call(missingMap, k) && !filledKeys[k]) {
-        missing.push(missingMap[k]);
+    for (var mk in missingMap) {
+      if (Object.prototype.hasOwnProperty.call(missingMap, mk) && !filledKeys[mk]) {
+        missing.push(missingMap[mk]);
       }
     }
 
     var notFound = [];
     for (var j = 0; j < dynamicKeys.length; j++) {
-      var key = dynamicKeys[j];
+      var key2 = dynamicKeys[j];
       // key 或别名任一已填（filledKeys 同时标记了两边）都不再报 notFound
-      var v = valueForKey(values, key);
-      if (v && !filledKeys[key]) {
-        notFound.push({ key: key, label: labelForOption(key, opts) });
+      var v = valueForKey(values, key2);
+      if (v && !filledKeys[key2]) {
+        notFound.push({ key: key2, label: labelForOption(key2, opts) });
       }
     }
 
-    return { assignments: assignments, missing: missing, notFound: notFound };
+    var result = { assignments: assignments, missing: missing, notFound: notFound };
+    if (S && sections) {
+      var shortages = S.computeSectionShortages(sections, recognizedGroups);
+      if (Array.isArray(shortages) && shortages.length) result.sectionNotFilled = shortages;
+    }
+    return result;
   }
 
   return {
@@ -867,6 +1178,8 @@
     isComponentDatePicker: isComponentDatePicker,
     matchAts: matchAts,
     detectFieldType: detectFieldType,
+    detectSectionFieldType: detectSectionFieldType,
+    SECTION_DICTIONARY: SECTION_DICTIONARY,
     matchForm: matchForm,
     buildFillPlan: buildFillPlan
   };

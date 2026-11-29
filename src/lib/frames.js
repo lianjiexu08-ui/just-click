@@ -54,6 +54,7 @@
     try {
       parsed = new URL(url);
     } catch (e) {
+      void e;
       return '该页面';
     }
     if (!/^https?:$/i.test(parsed.protocol)) return '该页面';
@@ -113,6 +114,8 @@
     var assignments = [];
     var missing = [];
     var notFound = [];
+    var sectionNotFilled = [];
+    var sectionNotFilledIndex = Object.create(null);
     var manual = [];
     var assignmentIndex = Object.create(null);
     var missingIndex = Object.create(null);
@@ -127,6 +130,7 @@
       try {
         label = labelFor(item.url || (result && result.frameUrl) || '');
       } catch (e) {
+        void e;
         label = '该页面';
       }
       if (!label) label = '该页面';
@@ -147,6 +151,7 @@
       var filledItems = ok && Array.isArray(result.filledItems) ? result.filledItems : [];
       var missingItems = ok && Array.isArray(result.missingItems) ? result.missingItems : [];
       var unmatchedItems = ok && Array.isArray(result.unmatchedItems) ? result.unmatchedItems : [];
+      var frameSectionNotFilled = ok && Array.isArray(result.sectionNotFilled) ? result.sectionNotFilled : [];
       var manualItems = ok && Array.isArray(result.manualItems) ? result.manualItems : [];
       var frameScanned = ok && typeof result.scanned === 'number' && isFinite(result.scanned) ? result.scanned : 0;
       scanned += frameScanned;
@@ -220,6 +225,29 @@
         pushFrameLabel(notFoundIndex[unmatched.key], label);
       }
 
+      // 迭代 9：槽位不足提示按模块去重（多 frame 下同模块只保留 unfilled 最大的一条）
+      for (var sf = 0; sf < frameSectionNotFilled.length; sf++) {
+        var shortage = frameSectionNotFilled[sf];
+        if (!isPlainObject(shortage) || typeof shortage.module !== 'string' || !shortage.module) continue;
+        var existing = sectionNotFilledIndex[shortage.module];
+        if (!existing) {
+          sectionNotFilledIndex[shortage.module] = {
+            module: shortage.module,
+            label: typeof shortage.label === 'string' && shortage.label ? shortage.label : shortage.module,
+            slots: typeof shortage.slots === 'number' ? shortage.slots : null,
+            records: typeof shortage.records === 'number' ? shortage.records : null,
+            unfilled: typeof shortage.unfilled === 'number' ? shortage.unfilled : 0,
+            message: typeof shortage.message === 'string' ? shortage.message : ''
+          };
+          sectionNotFilled.push(sectionNotFilledIndex[shortage.module]);
+        } else if (typeof shortage.unfilled === 'number' && shortage.unfilled > existing.unfilled) {
+          existing.unfilled = shortage.unfilled;
+          existing.records = shortage.records;
+          existing.slots = shortage.slots;
+          existing.message = typeof shortage.message === 'string' ? shortage.message : existing.message;
+        }
+      }
+
       for (var man = 0; man < manualItems.length; man++) {
         var manualItem = manualItems[man];
         if (!isPlainObject(manualItem) || typeof manualItem.key !== 'string' || !manualItem.key) continue;
@@ -239,6 +267,7 @@
       assignments: assignments,
       missing: missing,
       notFound: notFound,
+      sectionNotFilled: sectionNotFilled,
       manual: manual,
       frames: outFrames,
       scanned: scanned,

@@ -49,9 +49,10 @@ test('content script 存在且加载顺序正确', () => {
   const scripts = manifest.content_scripts[0].js;
   for (const file of scripts) assertExists(file, 'content_scripts');
 
-  // 迭代 2 起依赖链更长：schema → rules → matcher → learner → content
+  // 迭代 2 起依赖链更长：schema → sections → rules → matcher → learner → content
   const expected = [
     'lib/resume-schema.js',
+    'lib/sections.js',
     'lib/rules.js',
     'lib/field-matcher.js',
     'lib/select-match.js',

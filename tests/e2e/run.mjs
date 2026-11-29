@@ -66,6 +66,30 @@ const EXPECT = {
   phone: JC.resolveValue(RESUME, 'phone')
 };
 
+/** 迭代 9：两条教育经历 + 一条实习（工作）经历 + 一条项目经历。 */
+function buildSectionResume() {
+  const resume = JC.createEmptyResume();
+  resume.basics.firstName = '三';
+  resume.basics.lastName = '张';
+  resume.basics.email = 'zhangsan@example.com';
+  resume.basics.phone = '13800138000';
+  resume.sections.education = [
+    { id: 'edu-1', school: '北京大学', major: '计算机', degree: '本科', start: '2017-09', end: '2021-06', gpa: '3.8' },
+    { id: 'edu-2', school: '清华大学', major: '软件工程', degree: '硕士', start: '2021-09', end: '2024-06', gpa: '3.9' }
+  ];
+  resume.sections.work = [
+    { id: 'work-1', company: '字节跳动', title: '后端工程师', start: '2024-07', end: 'present', description: '负责服务端开发' }
+  ];
+  resume.sections.project = [];
+  const checked = JC.validateResume(resume);
+  if (!checked.ok) {
+    throw new Error('E2E 简历不合法：' + JSON.stringify(checked.errors));
+  }
+  return checked.resume;
+}
+
+const SECTION_RESUME = buildSectionResume();
+
 /* -------------------------------------------------------------- 断言小工具 */
 
 function fail(message) {
@@ -141,7 +165,8 @@ async function waitForFramesReady(tabId) {
  * 复用 popup 的真实做法：先枚举 frame，再逐 frame 发 JC_FILL。
  * 单 frame 首次可能还没注入好，按 frame 重试。
  */
-async function fillAllFrames(tabId, url, extra) {
+async function fillAllFrames(tabId, url, extra, resume) {
+  const targetResume = resume || RESUME;
   return inServiceWorker(
     context,
     async ({ id, resume, pageUrl, extraMsg }) => {
@@ -172,7 +197,7 @@ async function fillAllFrames(tabId, url, extra) {
       }
       return results;
     },
-    { id: tabId, resume: RESUME, pageUrl: url, extraMsg: extra || null }
+    { id: tabId, resume: targetResume, pageUrl: url, extraMsg: extra || null }
   );
 }
 
@@ -420,6 +445,92 @@ async function caseOpenQuestionFill() {
 }
 
 /**
+ * 迭代 9 用例：两条教育经历 + 一条实习。
+ * 同一个「开始时间」label 按模块与记录序号分别填对；报告/预览条目带路径。
+ */
+async function caseSections() {
+  const { page, tabId, url } = await openMock(PAGES.sections);
+  const frames = await fillAllFrames(tabId, url, null, SECTION_RESUME);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 主 frame 未返回 ok：' + JSON.stringify(main));
+
+  const values = await page.evaluate(readByIds, [
+    'edu0_school', 'edu0_start', 'edu1_school', 'edu1_start', 'work0_company', 'work0_start'
+  ]);
+  expectEqual(values.edu0_school, '北京大学', '第 1 条教育经历学校');
+  expectEqual(values.edu0_start, '2017-09', '第 1 条教育经历开始时间');
+  expectEqual(values.edu1_school, '清华大学', '第 2 条教育经历学校');
+  expectEqual(values.edu1_start, '2021-09', '第 2 条教育经历开始时间');
+  expectEqual(values.work0_company, '字节跳动', '实习公司');
+  expectEqual(values.work0_start, '2024-07', '实习开始时间');
+
+  const items = Array.isArray(main.result.filledItems) ? main.result.filledItems : [];
+  const labels = items.map((it) => it.label);
+  expectTrue(labels.includes('教育经历 › 第 1 条 › 开始时间'), '缺第 1 条教育经历开始时间路径：' + JSON.stringify(labels));
+  expectTrue(labels.includes('教育经历 › 第 2 条 › 开始时间'), '缺第 2 条教育经历开始时间路径：' + JSON.stringify(labels));
+  expectTrue(labels.includes('实习/工作经历 › 第 1 条 › 开始时间'), '缺实习开始时间路径：' + JSON.stringify(labels));
+  expectTrue((main.result.sectionNotFilled || []).length === 0, '槽位足够不应有 sectionNotFilled');
+
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '「提交申请」按钮被点了');
+  await page.close();
+  return `edu0.start=${values.edu0_start} edu1.start=${values.edu1_start} work.start=${values.work0_start}`;
+}
+
+/**
+ * 迭代 9 用例：页面只有 1 个教育槽位、简历有 2 条 → 只填第 1 条，报告提示还有 1 条未填。
+ */
+async function caseSectionSlotShortage() {
+  const { page, tabId, url } = await openMock(PAGES.sectionsSingle);
+  const frames = await fillAllFrames(tabId, url, null, SECTION_RESUME);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 主 frame 未返回 ok：' + JSON.stringify(main));
+
+  const values = await page.evaluate(readByIds, ['edu0_school', 'edu0_start']);
+  expectEqual(values.edu0_school, '北京大学', '只填第 1 条学校');
+  expectEqual(values.edu0_start, '2017-09', '只填第 1 条开始时间');
+
+  const shortages = Array.isArray(main.result.sectionNotFilled) ? main.result.sectionNotFilled : [];
+  expectTrue(shortages.length >= 1, '应报告槽位不足：' + JSON.stringify(main.result));
+  expectTrue(
+    shortages.some((s) => s.module === 'education' && s.unfilled === 1 && /还有 1 条未填/.test(s.message || '')),
+    '提示文案应含「还有 1 条未填」：' + JSON.stringify(shortages)
+  );
+
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '「提交申请」按钮被点了');
+  await page.close();
+  return `unfilled=${shortages[0].unfilled} message=${shortages[0].message}`;
+}
+/**
+ * 迭代 9 回归：页面大标题「2026 暑期实习网申」+ 无小标题的基础表单，
+ * 邮箱 / 手机照常填对；单条教育经历按两行布局时不被拆成两条记录。
+ */
+async function caseSectionBannerRegression() {
+  const { page, tabId, url } = await openMock(PAGES.sectionsBanner);
+  const frames = await fillAllFrames(tabId, url, null, SECTION_RESUME);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 主 frame 未返回 ok：' + JSON.stringify(main));
+
+  const values = await page.evaluate(readByIds, ['email', 'phone', 'edu_school', 'edu_major', 'edu_start', 'edu_end']);
+  expectEqual(values.email, 'zhangsan@example.com', '大标题带「实习」时邮箱没填对');
+  expectEqual(values.phone, '13800138000', '大标题带「实习」时手机没填对');
+  expectEqual(values.edu_school, '北京大学', '教育经历学校');
+  expectEqual(values.edu_start, '2017-09', '两行布局的第 2 行被当成第 2 条记录');
+  expectEqual(values.edu_end, '2021-06', '两行布局的第 2 行被当成第 2 条记录');
+
+  const shortages = Array.isArray(main.result.sectionNotFilled) ? main.result.sectionNotFilled : [];
+  expectTrue(
+    !shortages.some((s) => s.module === 'work'),
+    '页面没有实习经历区块，不应提示实习经历未填：' + JSON.stringify(shortages)
+  );
+
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '「提交申请」按钮被点了');
+  await page.close();
+  return `email=${values.email} edu.start=${values.edu_start}`;
+}
+/**
  * 迭代 9 需求 4 用例：原生 type=month/date 不再跳过；
  * 组件日期选择器（ant-picker / el-date-editor）标「需手动」且不写值。
  */
@@ -468,6 +579,9 @@ const CASES = [
   { name: '报告契约：filled/filledItems/notFound/missing', run: caseReportContract },
   { name: '迭代 7 预览：干跑不写值 + excludeKeys 排除勾选', run: casePreviewDryRun },
   { name: '迭代 8 开放问题：扫描检出 + 按 selector 填入 + 不提交', run: caseOpenQuestionFill },
+  { name: '迭代 9 多段经历：两个开始时间分别填对 + 路径', run: caseSections },
+  { name: '迭代 9 槽位不足：1 槽位 2 条只填第 1 条并提示', run: caseSectionSlotShortage },
+  { name: '迭代 9 回归：大标题带「实习」时基础字段照常填 + 两行布局不拆记录', run: caseSectionBannerRegression },
   { name: '迭代 9 日期字段：原生 month/date 扫描 + 组件日期选择器需手动不写值', run: caseDateFields }
 ];
 
@@ -497,6 +611,7 @@ async function saveArtifacts(index, page, error) {
       fs.writeFileSync(base + '.html', await page.content());
     }
   } catch (e) {
+    void e;
     /* 截图失败不遮蔽原始错误 */
   }
   fs.writeFileSync(base + '.error.txt', String((error && error.stack) || error));
@@ -548,11 +663,8 @@ async function main() {
   for (let i = 0; i < CASES.length; i++) {
     const c = CASES[i];
     const started = Date.now();
-    let page = null;
     try {
-      const pagesBefore = new Set(context.pages());
       const detail = await withTimeout(c.run(), CASE_TIMEOUT_MS, c.name);
-      page = context.pages().find((p) => !pagesBefore.has(p)) || null;
       const ms = Date.now() - started;
       pass++;
       console.log(`✔ [${i + 1}/${CASES.length}] ${c.name} (${ms}ms)${detail ? ' — ' + detail : ''}`);
@@ -580,12 +692,12 @@ try {
   try {
     if (context) await context.close();
   } catch (e) {
-    /* ignore */
+    void e;
   }
   try {
     if (server) await server.close();
   } catch (e) {
-    /* ignore */
+    void e;
   }
 }
 process.exit(exitCode);

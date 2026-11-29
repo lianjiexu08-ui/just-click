@@ -51,6 +51,8 @@
     blockUnmatched: document.getElementById('block-unmatched'),
     unmatchedTitle: document.getElementById('unmatched-title'),
     unmatchedList: document.getElementById('unmatched-list'),
+    blockSlots: document.getElementById('block-slots'),
+    slotsList: document.getElementById('slots-list'),
     copyReport: document.getElementById('copy-report'),
     copyStatus: document.getElementById('copy-status'),
 
@@ -171,6 +173,7 @@
    */
   var CONTENT_FILES = [
     'lib/resume-schema.js',
+    'lib/sections.js',
     'lib/rules.js',
     'lib/field-matcher.js',
     'lib/select-match.js',
@@ -464,6 +467,26 @@
     renderMissingList(report);
     renderManualList(report);
     renderUnmatchedList(report);
+    renderSlotsList(report);
+  }
+
+  /** 迭代 9：槽位不足提示（只提示，不自动点「添加」） */
+  function renderSlotsList(report) {
+    if (!els.blockSlots || !els.slotsList) return;
+    var list = (report && Array.isArray(report.sectionNotFilled)) ? report.sectionNotFilled : [];
+    if (!list.length) {
+      els.blockSlots.hidden = true;
+      els.slotsList.innerHTML = '';
+      return;
+    }
+    els.blockSlots.hidden = false;
+    els.slotsList.innerHTML = '';
+    for (var i = 0; i < list.length; i++) {
+      var li = document.createElement('li');
+      li.className = 'report-item muted';
+      li.textContent = list[i].message || (list[i].label + '还有 ' + list[i].unfilled + ' 条未填');
+      els.slotsList.appendChild(li);
+    }
   }
 
   /* ---------------------------------------------------------- 待填横幅 */
