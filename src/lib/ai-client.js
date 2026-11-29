@@ -326,13 +326,14 @@
         truncated: prompt.truncated
       };
     }
-    if (!parsed.fields.length) {
+    if (!parsed.fields.length && !parsed.hasSections) {
       return {
         ok: false,
         kind: 'empty',
         status: result.status || 0,
         message: AI.ERROR_TEXT.empty + '（可能不是简历，或字段名与模板差异太大）',
         fields: [],
+        sections: parsed.sections,
         ignored: parsed.ignored,
         attempts: result.attempts || [],
         degraded: !!result.degraded,
@@ -345,6 +346,8 @@
       status: result.status || 200,
       model: result.model || '',
       fields: parsed.fields,
+      sections: parsed.sections,
+      hasSections: parsed.hasSections,
       ignored: parsed.ignored,
       attempts: result.attempts || [],
       degraded: !!result.degraded,

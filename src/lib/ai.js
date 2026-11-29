@@ -81,6 +81,177 @@
     return null;
   }
 
+  /* ------------------------------------------------------------ 迭代 9：sections 抽取 */
+
+  function sectionModules() {
+    var S = schemaModule();
+    if (S && Array.isArray(S.SECTION_MODULES)) return S.SECTION_MODULES;
+    return ['education', 'work', 'project'];
+  }
+
+  function sectionFieldsOf(module) {
+    var S = schemaModule();
+    if (S && S.SECTION_FIELDS && S.SECTION_FIELDS[module]) return S.SECTION_FIELDS[module];
+    var fallback = {
+      education: ['school', 'major', 'degree', 'start', 'end', 'gpa'],
+      work: ['company', 'title', 'start', 'end', 'description'],
+      project: ['name', 'role', 'start', 'end', 'description']
+    };
+    return fallback[module] || [];
+  }
+
+  function sectionLabel(module) {
+    var S = schemaModule();
+    if (S && S.SECTION_LABELS && S.SECTION_LABELS[module]) return S.SECTION_LABELS[module];
+    return { education: '教育经历', work: '实习/工作经历', project: '项目经历' }[module] || module;
+  }
+
+  function sectionFieldLabel(module, field) {
+    var S = schemaModule();
+    if (S && S.SECTION_FIELD_LABELS && S.SECTION_FIELD_LABELS[module] && S.SECTION_FIELD_LABELS[module][field]) {
+      return S.SECTION_FIELD_LABELS[module][field];
+    }
+    return field;
+  }
+
+  /** 模型常见的日期/字段别名：抽取时宽松匹配 */
+  var SECTION_FIELD_ALIASES = {
+    start: ['start', 'startdate', 'start_date', 'begin', 'from'],
+    end: ['end', 'enddate', 'end_date', 'finish', 'to'],
+    gpa: ['gpa', 'grade', 'score'],
+    school: ['school', 'university', 'college', 'schoolname'],
+    major: ['major', 'specialty', 'field', 'fieldofstudy'],
+    degree: ['degree', 'educationlevel', 'qualification'],
+    company: ['company', 'employer', 'companyname', 'organization'],
+    title: ['title', 'position', 'jobtitle'],
+    description: ['description', 'desc', 'detail', 'details', 'responsibilities', 'summary'],
+    name: ['name', 'projectname', 'project'],
+    role: ['role', 'position', 'duty']
+  };
+
+  /** 在记录对象里按精确 key 或别名 key 取一个字段值 */
+  function looseFieldValue(obj, field) {
+    if (!isPlainObject(obj)) return '';
+    if (hasOwn(obj, field)) return obj[field];
+    var wanted = looseKey(field);
+    for (var k in obj) {
+      if (hasOwn(obj, k) && looseKey(k) === wanted) return obj[k];
+    }
+    var aliases = SECTION_FIELD_ALIASES[field] || [];
+    for (var a = 0; a < aliases.length; a++) {
+      var target = looseKey(aliases[a]);
+      for (var k2 in obj) {
+        if (hasOwn(obj, k2) && looseKey(k2) === target) return obj[k2];
+      }
+    }
+    return '';
+  }
+
+  /** 把各种常见月份写法归一为 YYYY-MM；解析不出返回空串 */
+  function normalizeMonth(value) {
+    var text = cleanValue(value);
+    if (!text) return '';
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(text)) return text;
+    var full = text.match(/^((?:19|20)\d{2})[-\/.\u5e74]\s*(\d{1,2})/);
+    if (full) {
+      var mm = String(parseInt(full[2], 10));
+      if (mm.length === 1) mm = '0' + mm;
+      var n = parseInt(mm, 10);
+      if (n >= 1 && n <= 12) return full[1] + '-' + mm;
+    }
+    var compact = text.match(/^((?:19|20)\d{2})(\d{2})\b/);
+    if (compact) {
+      var n2 = parseInt(compact[2], 10);
+      if (n2 >= 1 && n2 <= 12) return compact[1] + '-' + compact[2];
+    }
+    return '';
+  }
+
+  function normalizeSectionDate(value, allowPresent) {
+    var text = cleanValue(value);
+    if (!text) return '';
+    if (allowPresent && /^(present|now|至今|现在|today)$/i.test(text)) return 'present';
+    return normalizeMonth(value);
+  }
+
+  /**
+   * 把模型输出的 sections 解析成可落库的结构：
+   *   { education: [{school, major, ...}], work: [...], project: [...] }
+   * 只保留认识字段的非空值；日期归一化；条数上限交给 validateResume。
+   */
+  function parseAiSections(raw) {
+    var modules = sectionModules();
+    var out = { education: [], work: [], project: [] };
+    if (!isPlainObject(raw)) return out;
+    for (var m = 0; m < modules.length; m++) {
+      var module = modules[m];
+      var list = raw[module];
+      if (!Array.isArray(list)) continue;
+      var fields = sectionFieldsOf(module);
+      for (var i = 0; i < list.length && i < 10; i++) {
+        var item = list[i];
+        if (!isPlainObject(item)) continue;
+        var record = {};
+        var hasAny = false;
+        for (var f = 0; f < fields.length; f++) {
+          var field = fields[f];
+          var rawValue = looseFieldValue(item, field);
+          var text =
+            field === 'start' || field === 'end'
+              ? normalizeSectionDate(rawValue, field === 'end')
+              : cleanValue(rawValue);
+          if (text) {
+            record[field] = text;
+            hasAny = true;
+          }
+        }
+        if (hasAny) out[module].push(record);
+      }
+    }
+    return out;
+  }
+
+  function hasSectionsData(sections) {
+    if (!isPlainObject(sections)) return false;
+    var modules = sectionModules();
+    for (var i = 0; i < modules.length; i++) {
+      if (Array.isArray(sections[modules[i]]) && sections[modules[i]].length) return true;
+    }
+    return false;
+  }
+
+  function sectionMaxRecords() {
+    var S = schemaModule();
+    if (S && typeof S.SECTION_MAX_RECORDS === 'number') return S.SECTION_MAX_RECORDS;
+    return 10;
+  }
+
+  /** 记录级匹配用主键：education 看学校+学历，work 看公司+职位，project 看项目名 */
+  function sectionMatchKeys(module) {
+    if (module === 'education') return ['school', 'degree'];
+    if (module === 'work') return ['company', 'title'];
+    return ['name'];
+  }
+
+  /**
+   * 两条记录是否“同一条经历”：主键（学校/公司/项目名）必须一致，
+   * 次键（学历/职位）两个都有且不同则视为不同记录。
+   */
+  function recordsMatch(module, a, b) {
+    if (!isPlainObject(a) || !isPlainObject(b)) return false;
+    var keys = sectionMatchKeys(module);
+    var primary = keys[0];
+    var va = cleanValue(a[primary]);
+    var vb = cleanValue(b[primary]);
+    if (!va || !vb || va.toLowerCase() !== vb.toLowerCase()) return false;
+    for (var i = 1; i < keys.length; i++) {
+      var x = cleanValue(a[keys[i]]);
+      var y = cleanValue(b[keys[i]]);
+      if (x && y && x.toLowerCase() !== y.toLowerCase()) return false;
+    }
+    return true;
+  }
+
   /* ------------------------------------------------------------ 字段说明 */
 
   /**
@@ -160,20 +331,37 @@
       lines.push('- ' + spec.key + '（' + spec.label + '）' + (spec.hint ? '：' + spec.hint : ''));
     }
 
+    var sectionLines = [];
+    var modules = sectionModules();
+    for (var m = 0; m < modules.length; m++) {
+      var module = modules[m];
+      var fields = sectionFieldsOf(module);
+      var parts = [];
+      for (var f = 0; f < fields.length; f++) {
+        parts.push(fields[f] + ' ' + sectionFieldLabel(module, fields[f]));
+      }
+      sectionLines.push('- ' + module + '（' + sectionLabel(module) + '）：' + parts.join(' / '));
+    }
+
     var system = [
       '你是求职简历信息抽取助手。',
       '任务：从用户给出的简历文本中抽取字段值，输出一个 JSON 对象。',
       '硬性要求：',
       '1. 只输出 JSON 对象本身，不要输出解释、前后缀、Markdown 代码围栏。',
-      '2. JSON 的 key 必须是下面字段清单里的 key，不要自创 key，不要输出嵌套结构。',
-      '3. 每个值都必须是字符串；数组用「、」连接成一段文本，不要输出 null。',
-      '4. 不确定的字段直接省略，禁止编造；简历里没有的信息不要猜。',
-      '5. 姓和名要分开填到 lastName / firstName，不要互相包含。'
+      '2. 顶层 key 只能是下面字段清单里的 key，或「sections」；不要自创其它 key。',
+      '3. 每个值都必须是字符串；不确定的字段直接省略，禁止编造；简历里没有的信息不要猜。',
+      '4. 姓和名要分开填到 lastName / firstName，不要互相包含。',
+      '5. 多段经历放进 sections：{"education":[...],"work":[...],"project":[...]}。',
+      '   每个模块是一个数组，一段经历一个对象；对象里只放该模块规定的 key；没有某段经历就省略那个对象。',
+      '   每段经历的记录按时间从早到晚（start 升序）排列；日期统一 YYYY-MM；「至今」写 "present"。'
     ].join('\n');
 
     var user = [
       '字段清单（key（中文名）：说明）：',
       lines.length ? lines.join('\n') : '- （当前没有可填字段）',
+      '',
+      '多段经历字段（输出到 sections，一段经历一个对象，按时间顺序）：',
+      sectionLines.length ? sectionLines.join('\n') : '- （无）',
       '',
       '简历文本' + (chunk.truncated ? '（原文 ' + chunk.originalLength + ' 字符，已截断到前 ' + chunk.limit + ' 字符）' : '') + '：',
       '"""',
@@ -197,7 +385,9 @@
       fieldKeys: specs.map(function (s) {
         return s.key;
       }),
-      fieldCount: specs.length
+      fieldCount: specs.length,
+      sectionModules: modules.slice(),
+      sectionCount: modules.length
     };
   }
 
@@ -261,6 +451,7 @@
         var parsed = JSON.parse(candidates[c]);
         if (isPlainObject(parsed)) return { ok: true, value: parsed, error: '' };
       } catch (e) {
+        void e;
         /* 继续尝试下一个候选 */
       }
     }
@@ -313,9 +504,15 @@
     }
 
     var obj = parsed.value;
+    // 模型可能输出 {"fields": {...}, "sections": {...}}：先把 sections 从顶层取走，再展开扁平字段
+    var sectionsRaw = isPlainObject(obj.sections) ? obj.sections : null;
     // 模型偶尔会包一层 {"fields": {...}} / {"data": {...}}：只在这层里认得出的 key 时展开
     if (isPlainObject(obj.fields) && !hasKnownKey(obj, byKey, byLoose)) obj = obj.fields;
     else if (isPlainObject(obj.data) && !hasKnownKey(obj, byKey, byLoose)) obj = obj.data;
+    if (!sectionsRaw && isPlainObject(obj.sections)) sectionsRaw = obj.sections;
+
+    var sections = parseAiSections(sectionsRaw);
+    var hasSections = hasSectionsData(sections);
 
     var fields = [];
     var ignored = [];
@@ -323,6 +520,7 @@
     var keys = Object.keys(obj);
     for (var k = 0; k < keys.length; k++) {
       var rawKey = keys[k];
+      if (rawKey === 'sections' || rawKey === 'fields' || rawKey === 'data') continue;
       var spec = byKey[rawKey] || byLabel[rawKey] || byLoose[looseKey(rawKey)] || null;
       if (!spec) {
         ignored.push(rawKey);
@@ -336,7 +534,7 @@
       fields.push({ key: spec.key, label: spec.label, value: value });
     }
 
-    return { ok: true, fields: fields, ignored: ignored, errors: [] };
+    return { ok: true, fields: fields, sections: sections, hasSections: hasSections, ignored: ignored, errors: [] };
   }
 
   function hasKnownKey(obj, byKey, byLoose) {
@@ -383,12 +581,95 @@
     return rows;
   }
 
+  /** 读取 sections 里某条记录某个字段的当前值（用于冲突判断） */
+  function sectionValue(resume, module, index, field) {
+    var S = schemaModule();
+    if (!S || !S.isPlainObject(resume) || !S.isPlainObject(resume.sections)) return '';
+    var list = resume.sections[module];
+    if (!Array.isArray(list) || !S.isPlainObject(list[index])) return '';
+    return S.sanitizeText(list[index][field]);
+  }
+
+  /** 预览行 / 报告里用的可读 key：sections.education[0].school */
+  function sectionRowKey(section) {
+    return 'sections.' + section.module + '[' + section.index + '].' + section.field;
+  }
+
+  /**
+   * 把 AI 抽到的多段经历摊平成预览行，按「模块 › 第 i 条」分组。
+   * 先用主键（学校/公司/项目名）匹配已有记录，命中才做字段级合并；
+   * 未命中按新记录追加，分组头标「新增」。每行带 section: {module, index, field, isNew, overflow}。
+   */
+  function previewSectionRows(sections, resume) {
+    var modules = sectionModules();
+    var maxRecords = sectionMaxRecords();
+    var resumeSections = isPlainObject(resume) && isPlainObject(resume.sections) ? resume.sections : {};
+    var rows = [];
+    for (var m = 0; m < modules.length; m++) {
+      var module = modules[m];
+      var existing = Array.isArray(resumeSections[module]) ? resumeSections[module] : [];
+      var list = isPlainObject(sections) && Array.isArray(sections[module]) ? sections[module] : [];
+      var fields = sectionFieldsOf(module);
+      var nextNewIndex = existing.length;
+
+      for (var i = 0; i < list.length; i++) {
+        var record = list[i];
+        if (!isPlainObject(record)) continue;
+
+        var matchedIndex = -1;
+        for (var e = 0; e < existing.length; e++) {
+          if (recordsMatch(module, record, existing[e])) {
+            matchedIndex = e;
+            break;
+          }
+        }
+        var isNew = matchedIndex === -1;
+        var displayIndex = isNew ? nextNewIndex : matchedIndex;
+        if (isNew) nextNewIndex++;
+        var overLimit = displayIndex >= maxRecords;
+        var groupLabel =
+          sectionLabel(module) +
+          ' › 第 ' + (displayIndex + 1) + ' 条' +
+          (isNew ? '（新增）' : '') +
+          (overLimit ? '（超过 ' + maxRecords + ' 条上限）' : '');
+
+        for (var f = 0; f < fields.length; f++) {
+          var field = fields[f];
+          var value = cleanValue(record[field]);
+          if (!value) continue;
+          var existingValue = isNew ? '' : sectionValue(resume, module, matchedIndex, field);
+          rows.push({
+            key: 'sections.' + module + '[' + displayIndex + '].' + field,
+            label: sectionFieldLabel(module, field),
+            groupLabel: groupLabel,
+            value: value,
+            existing: existingValue,
+            conflict: !!existingValue,
+            skip: false,
+            overwrite: false,
+            source: 'ai',
+            note: existingValue ? '已有值，勾选「覆盖」才会替换' : isNew ? '新增记录' : '新增',
+            section: {
+              module: module,
+              index: displayIndex,
+              field: field,
+              isNew: isNew,
+              overflow: overLimit
+            }
+          });
+        }
+      }
+    }
+    return rows;
+  }
+
   /* -------------------------------------------------------------- 写入 */
 
   function cloneResume(resume) {
     try {
       return JSON.parse(JSON.stringify(resume));
     } catch (e) {
+      void e;
       return null;
     }
   }
@@ -435,6 +716,19 @@
     return { ok: true };
   }
 
+  /** 把值写进 sections 某条记录的某个字段（补空位，具体形状交给 validateResume 归一） */
+  function setSectionValue(target, module, index, field, value) {
+    if (typeof index !== 'number' || !isFinite(index) || index < 0 || index >= sectionMaxRecords()) {
+      return { ok: false, reason: '记录下标越界：' + index };
+    }
+    if (!isPlainObject(target.sections)) target.sections = { education: [], work: [], project: [] };
+    if (!Array.isArray(target.sections[module])) target.sections[module] = [];
+    while (target.sections[module].length <= index) target.sections[module].push({});
+    if (!isPlainObject(target.sections[module][index])) target.sections[module][index] = {};
+    target.sections[module][index][field] = value;
+    return { ok: true };
+  }
+
   /**
    * 把预览行写进简历。只有显式调用（用户点「确认写入」）才会走到这里。
    * 规则：skip 跳过；空值不写；已有值且未勾选覆盖 → 保留原值。
@@ -459,16 +753,54 @@
     var list = Array.isArray(rows) ? rows : [];
     for (var i = 0; i < list.length; i++) {
       var row = list[i];
-      if (!isPlainObject(row) || typeof row.key !== 'string' || !row.key) continue;
+      if (!isPlainObject(row)) continue;
+      var isSection = isPlainObject(row.section) && typeof row.section.module === 'string';
+      var rowKey = isSection ? sectionRowKey(row.section) : row.key;
+      if (!isSection && (typeof row.key !== 'string' || !row.key)) continue;
       if (row.skip === true) {
-        result.skipped.push({ key: row.key, reason: '已跳过' });
+        result.skipped.push({ key: rowKey, reason: '已跳过' });
         continue;
       }
       var value = cleanValue(row.value);
       if (!value) {
-        result.skipped.push({ key: row.key, reason: '值为空' });
+        result.skipped.push({ key: rowKey, reason: '值为空' });
         continue;
       }
+
+      // 迭代 9：section 行写进 sections[module][index][field]
+      if (isSection) {
+        var sec = row.section;
+        if (sec.overflow === true) {
+          result.skipped.push({ key: rowKey, reason: '超过每模块 ' + sectionMaxRecords() + ' 条上限' });
+          continue;
+        }
+        var secValue = value;
+        if (sec.field === 'start' || sec.field === 'end') {
+          secValue = normalizeSectionDate(value, sec.field === 'end');
+          if (!secValue) {
+            result.skipped.push({ key: rowKey, reason: '日期需为 YYYY-MM' + (sec.field === 'end' ? ' 或 present' : '') });
+            continue;
+          }
+        }
+        var existingSection = sectionValue(target, sec.module, sec.index, sec.field);
+        if (existingSection && row.overwrite !== true) {
+          result.kept.push({ key: rowKey, existing: existingSection });
+          continue;
+        }
+        var secWritten = setSectionValue(target, sec.module, sec.index, sec.field, secValue);
+        if (!secWritten.ok) {
+          result.skipped.push({ key: rowKey, reason: secWritten.reason || '写入失败' });
+          continue;
+        }
+        result.applied.push({
+          key: rowKey,
+          label: row.label || rowKey,
+          value: secValue,
+          overwritten: !!existingSection
+        });
+        continue;
+      }
+
       var existing = S.resolveValue(target, row.key);
       if (existing && row.overwrite !== true) {
         result.kept.push({ key: row.key, existing: existing });
@@ -580,6 +912,17 @@
     parseAiResume: parseAiResume,
     previewRows: previewRows,
     applyAiRows: applyAiRows,
+    sectionModules: sectionModules,
+    sectionFieldsOf: sectionFieldsOf,
+    sectionLabel: sectionLabel,
+    sectionFieldLabel: sectionFieldLabel,
+    normalizeMonth: normalizeMonth,
+    normalizeSectionDate: normalizeSectionDate,
+    parseAiSections: parseAiSections,
+    hasSectionsData: hasSectionsData,
+    sectionValue: sectionValue,
+    sectionRowKey: sectionRowKey,
+    previewSectionRows: previewSectionRows,
     statusToKind: statusToKind,
     classifyError: classifyError,
     shouldRetryWithoutFormat: shouldRetryWithoutFormat,
