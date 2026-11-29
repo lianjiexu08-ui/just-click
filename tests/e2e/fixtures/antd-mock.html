@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Ant Design Select — mock</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 32px; color: #222; }
+  form { max-width: 520px; }
+  .ant-form-item { margin-bottom: 16px; }
+  .ant-form-item-label label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  input.plain { width: 100%; box-sizing: border-box; padding: 8px; font-size: 14px; border: 1px solid #ccc; border-radius: 4px; }
+  .ant-select { position: relative; display: block; width: 100%; font-size: 14px; }
+  .ant-select-selector { position: relative; min-height: 34px; box-sizing: border-box; padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; cursor: pointer; }
+  .ant-select-selection-search { position: absolute; inset: 0 8px; }
+  .ant-select-selection-search-input { width: 100%; height: 100%; border: 0; outline: 0; background: transparent; font-size: 14px; padding: 0; }
+  .ant-select-selection-placeholder { color: #aaa; pointer-events: none; }
+  .ant-select-selection-item { pointer-events: none; }
+  .ant-select-dropdown { position: absolute; z-index: 1050; background: #fff; border: 1px solid #ddd; border-radius: 4px; box-shadow: 0 6px 16px rgba(0,0,0,.12); padding: 4px 0; min-width: 200px; }
+  .ant-select-dropdown-hidden { display: none; }
+  .ant-select-item { padding: 6px 12px; cursor: pointer; }
+  .ant-select-item-option-active { background: #e6f4ff; }
+  .ant-select-item-empty { padding: 6px 12px; color: #999; }
+  button { padding: 10px 18px; font-size: 14px; border: 0; border-radius: 4px; background: #1677ff; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1>Ant Design v4 Select mock</h1>
+  <p>本地 E2E：手写最小 antd v4 Select DOM，弹层挂 body、可搜索过滤、选中回写 .ant-select-selection-item。</p>
+
+  <form id="application-form" class="ant-form ant-form-vertical" action="#" method="post">
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label for="name">姓名</label></div>
+      <div class="ant-form-item-control"><input id="name" class="plain" name="name" type="text"></div>
+    </div>
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label for="email">邮箱</label></div>
+      <div class="ant-form-item-control"><input id="email" class="plain" name="email" type="email"></div>
+    </div>
+
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label for="degree" title="学历">学历</label></div>
+      <div class="ant-form-item-control">
+        <div id="degree-select" class="ant-select ant-select-single ant-select-show-arrow"
+             data-options="大专|本科|硕士研究生|博士研究生"></div>
+      </div>
+    </div>
+
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label for="school" title="毕业学校">毕业学校</label></div>
+      <div class="ant-form-item-control">
+        <div id="school-select" class="ant-select ant-select-single ant-select-show-arrow ant-select-show-search"
+             data-search="remote"
+             data-options="北京交通大学|北京理工大学|北京大学|北京师范大学|清华大学|复旦大学|上海交通大学|浙江大学"></div>
+      </div>
+    </div>
+
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label for="major" title="专业">专业</label></div>
+      <div class="ant-form-item-control">
+        <div id="major-select" class="ant-select ant-select-single ant-select-show-arrow"
+             data-options="金融学|法学|会计学"></div>
+      </div>
+    </div>
+
+    <button id="submit-application" type="submit">提交申请</button>
+  </form>
+
+  <script>
+    window.__submitted = 0;
+    var form = document.getElementById('application-form');
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      window.__submitted++;
+    });
+
+    /** 手写的 antd v4 Select：结构对齐官方 DOM，行为只模拟 E2E 需要的部分 */
+    function createSelect(root) {
+      var id = root.id.replace(/-select$/, '');
+      var all = root.getAttribute('data-options').split('|');
+      var mode = root.getAttribute('data-search'); // remote：没有搜索词时不出选项
+      var searchable = !!mode;
+      var selected = '';
+      var open = false;
+      var dropdown = null;
+
+      root.innerHTML =
+        '<div class="ant-select-selector">' +
+        '<span class="ant-select-selection-search">' +
+        '<input id="' + id + '" type="search" role="combobox" autocomplete="off" aria-haspopup="listbox"' +
+        ' class="ant-select-selection-search-input"' + (searchable ? '' : ' readonly unselectable="on"') + '>' +
+        '</span>' +
+        '<span class="ant-select-selection-placeholder">请选择</span>' +
+        '</div>';
+      var selector = root.querySelector('.ant-select-selector');
+      var input = root.querySelector('input');
+
+      function renderSelection() {
+        var holder = selector.querySelector('.ant-select-selection-item, .ant-select-selection-placeholder');
+        if (holder) holder.remove();
+        var span = document.createElement('span');
+        if (selected) {
+          span.className = 'ant-select-selection-item';
+          span.title = selected;
+          span.textContent = selected;
+        } else {
+          span.className = 'ant-select-selection-placeholder';
+          span.textContent = '请选择';
+        }
+        selector.appendChild(span);
+      }
+
+      function renderOptions() {
+        var list = dropdown.querySelector('.rc-virtual-list-holder-inner');
+        list.innerHTML = '';
+        var q = input.value.trim();
+        var items = all.filter(function (t) { return !q || t.indexOf(q) !== -1; });
+        if (mode === 'remote' && !q) items = [];
+        if (!items.length) {
+          var empty = document.createElement('div');
+          empty.className = 'ant-select-item-empty';
+          empty.textContent = q ? '无匹配结果' : '请输入学校名搜索';
+          list.appendChild(empty);
+          return;
+        }
+        items.forEach(function (text) {
+          var opt = document.createElement('div');
+          opt.className = 'ant-select-item ant-select-item-option' + (text === selected ? ' ant-select-item-option-selected' : '');
+          opt.setAttribute('title', text);
+          opt.setAttribute('role', 'option');
+          opt.innerHTML = '<div class="ant-select-item-option-content"></div>';
+          opt.firstChild.textContent = text;
+          opt.addEventListener('mousedown', function (e) { e.preventDefault(); });
+          opt.addEventListener('click', function () {
+            selected = text;
+            renderSelection();
+            closeMenu();
+          });
+          list.appendChild(opt);
+        });
+      }
+
+      function ensureDropdown() {
+        if (dropdown) return;
+        // 弹层挂到 body（与 antd 默认 getPopupContainer 一致）
+        var wrap = document.createElement('div');
+        wrap.style.position = 'absolute';
+        wrap.style.top = '0';
+        wrap.style.left = '0';
+        wrap.style.width = '100%';
+        dropdown = document.createElement('div');
+        dropdown.className = 'ant-select-dropdown ant-select-dropdown-placement-bottomLeft ant-select-dropdown-hidden';
+        dropdown.innerHTML = '<div role="listbox" id="' + id + '_list"><div class="rc-virtual-list"><div class="rc-virtual-list-holder-inner"></div></div></div>';
+        wrap.appendChild(dropdown);
+        document.body.appendChild(wrap);
+      }
+
+      function openMenu() {
+        // 异步渲染（模拟 React 的下一帧）
+        setTimeout(function () {
+          ensureDropdown();
+          var rect = root.getBoundingClientRect();
+          dropdown.style.top = (rect.bottom + window.scrollY + 4) + 'px';
+          dropdown.style.left = (rect.left + window.scrollX) + 'px';
+          dropdown.style.width = rect.width + 'px';
+          renderOptions();
+          dropdown.classList.remove('ant-select-dropdown-hidden');
+          open = true;
+          root.classList.add('ant-select-open');
+        }, 30);
+      }
+
+      function closeMenu() {
+        if (!dropdown) return;
+        dropdown.classList.add('ant-select-dropdown-hidden');
+        open = false;
+        root.classList.remove('ant-select-open');
+        if (input.value) input.value = '';
+      }
+
+      selector.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+        if (open) closeMenu();
+        else openMenu();
+      });
+      input.addEventListener('input', function () {
+        if (!open) openMenu();
+        else setTimeout(renderOptions, 50); // 模拟搜索防抖
+      });
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') closeMenu();
+      });
+      document.addEventListener('mousedown', function (e) {
+        if (!open) return;
+        if (root.contains(e.target) || (dropdown && dropdown.contains(e.target))) return;
+        closeMenu();
+      });
+    }
+
+    Array.prototype.forEach.call(document.querySelectorAll('.ant-select'), createSelect);
+  </script>
+</body>
+</html>

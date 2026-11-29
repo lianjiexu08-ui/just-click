@@ -18,6 +18,7 @@
 | 51job | 站点规则 | smoke 字段样本 | ⬜ 待执行（需登录） | |
 | 拉勾 | 站点规则 | smoke 字段样本 | ⬜ 待执行（需登录） | |
 | 猎聘 | 站点规则 | smoke 字段样本 | ⬜ 待执行（需登录） | |
+| 组件库下拉（Moka / 北森 / 飞书 / 任一 antd 网申站） | 组件适配器（lib/widgets.js：antd v3、antd v4/v5、Element UI 2、Element Plus）+ widget-driver | E2E antd mock / element mock：学历 + 可搜索学校选中回读、无匹配记 failure、无残留弹层、提交计数 0 | ⬜ 待回归 | 迭代 9B。重点：弹层是否挂 body 且能被识别为「新出现」；可搜索下拉的远程搜索延迟是否在 1500ms 内；回读值是否与选项一致；填完页面无打开的弹层、未触发提交 |
 
 ## 执行方法
 

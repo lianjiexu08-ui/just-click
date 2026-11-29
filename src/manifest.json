@@ -29,6 +29,8 @@
         "lib/frames.js",
         "lib/learner.js",
         "lib/preview.js",
+        "lib/widgets.js",
+        "content/widget-driver.js",
         "content/content.js"
       ],
       "run_at": "document_idle",

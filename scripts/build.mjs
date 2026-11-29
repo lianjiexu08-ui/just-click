@@ -113,6 +113,7 @@ async function validateManifest() {
   // content script 有严格加载顺序：schema → sections → rules → matcher → select-match → shadow → frames → learner → content
   // 迭代 5：新增 select-match / shadow / frames 三个 lib（顺序与 manifest 严格一致）
   // 迭代 9：新增 sections（模块分组纯逻辑，排在 schema 之后）
+  // 迭代 9B：新增 widgets（组件适配器数据）+ content/widget-driver.js（组件交互唯一出口），排在 content 之前
   const expectedOrder = [
     'lib/resume-schema.js',
     'lib/sections.js',
@@ -123,6 +124,8 @@ async function validateManifest() {
     'lib/frames.js',
     'lib/learner.js',
     'lib/preview.js',
+    'lib/widgets.js',
+    'content/widget-driver.js',
     'content/content.js'
   ];
   const actualOrder = scripts.map((s) => s.replace(/^\/+/, ''));

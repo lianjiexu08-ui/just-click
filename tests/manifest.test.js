@@ -60,6 +60,8 @@ test('content script 存在且加载顺序正确', () => {
     'lib/frames.js',
     'lib/learner.js',
     'lib/preview.js',
+    'lib/widgets.js',
+    'content/widget-driver.js',
     'content/content.js'
   ];
   assert.deepEqual(

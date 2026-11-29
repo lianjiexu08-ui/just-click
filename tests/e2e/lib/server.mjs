@@ -78,5 +78,7 @@ export const PAGES = {
   sections: 'sections-mock.html',
   sectionsSingle: 'sections-single-mock.html',
   sectionsBanner: 'sections-banner-mock.html',
-  datefields: 'date-fields-mock.html'
+  datefields: 'date-fields-mock.html',
+  antd: 'antd-mock.html',
+  element: 'element-mock.html'
 };
