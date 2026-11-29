@@ -35,10 +35,8 @@
     image: 1,
     color: 1,
     range: 1,
-    date: 1,
     time: 1,
     'datetime-local': 1,
-    month: 1,
     week: 1
   };
 

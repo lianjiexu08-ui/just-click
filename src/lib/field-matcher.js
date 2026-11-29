@@ -542,6 +542,19 @@
     return containsAny(haystack, GLOBAL_REJECTS);
   }
 
+  /**
+   * 组件日期选择器（ant-picker / el-date-editor）：迭代 9 本阶段不填，
+   * 报告里标成「需手动」。判据是描述符自身的 class 链（含上层容器）。
+   */
+  function isComponentDatePicker(desc) {
+    if (!desc || typeof desc !== 'object') return false;
+    var haystack = [desc.className, desc.containerClass]
+      .filter(function (v) { return typeof v === 'string' && v; })
+      .join(' ')
+      .toLowerCase();
+    return haystack.indexOf('ant-picker') !== -1 || haystack.indexOf('el-date-editor') !== -1;
+  }
+
   /** 单条 ATS / 站点规则是否命中某个 descriptor */
   function ruleHits(rule, attrValue, desc) {
     if (rule.normContainer) {
@@ -1125,6 +1138,7 @@
     resolveFieldKeys: resolveFieldKeys,
     collectSources: collectSources,
     isExcludedDescriptor: isExcludedDescriptor,
+    isComponentDatePicker: isComponentDatePicker,
     matchAts: matchAts,
     detectFieldType: detectFieldType,
     detectSectionFieldType: detectSectionFieldType,

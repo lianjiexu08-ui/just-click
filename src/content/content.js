@@ -15,12 +15,12 @@
   var MAX_NEARBY_TEXT = 160;
 
   var FILLABLE_TYPES = {
-    text: 1, email: 1, tel: 1, url: 1, number: 1, search: 1, '': 1
+    text: 1, email: 1, tel: 1, url: 1, number: 1, search: 1, date: 1, month: 1, '': 1
   };
   var SKIP_TYPES = {
     hidden: 1, password: 1, submit: 1, button: 1, reset: 1, checkbox: 1,
-    radio: 1, file: 1, image: 1, color: 1, range: 1, date: 1, time: 1,
-    'datetime-local': 1, month: 1, week: 1
+    radio: 1, file: 1, image: 1, color: 1, range: 1, time: 1,
+    'datetime-local': 1, week: 1
   };
 
   /* ------------------------------------------------------------------ 样式 */
@@ -447,6 +447,62 @@
     }, 3200);
   }
 
+  /* ------------------------------------------------ 组件日期选择器（迭代 9） */
+
+  /** 组件日期选择器可见性：允许 readonly（组件框常这样），但跳过隐藏/禁用/零尺寸 */
+  function isVisibleForManual(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    if (el.disabled || el.hidden) return false;
+    var rect = el.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) return false;
+    var view = el.ownerDocument && el.ownerDocument.defaultView;
+    if (!view) return false;
+    var computed = view.getComputedStyle(el);
+    if (!computed) return false;
+    if (computed.display === 'none' || computed.visibility === 'hidden' || computed.opacity === '0') return false;
+    return true;
+  }
+
+  function manualLabelFor(el) {
+    var label = labelTextFor(el);
+    if (label) return label;
+    var nearby = nearbyTextFor(el);
+    if (nearby) return nearby;
+    var ph = el.getAttribute && el.getAttribute('placeholder');
+    if (ph) return ph;
+    var inner = el.querySelector ? el.querySelector('input') : null;
+    if (inner) {
+      var innerPh = inner.getAttribute && inner.getAttribute('placeholder');
+      if (innerPh) return innerPh;
+    }
+    return '';
+  }
+
+  /**
+   * 扫描组件日期选择器（ant-picker / el-date-editor）。
+   * 本迭代不写值，只在报告里标「需手动」。
+   */
+  function collectManualDatePickers() {
+    var out = [];
+    var seen = [];
+    var nodes = [];
+    try {
+      nodes = document.querySelectorAll('.ant-picker, .el-date-editor');
+    } catch (e) {
+      nodes = [];
+    }
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!el || seen.indexOf(el) !== -1) continue;
+      seen.push(el);
+      if (!isVisibleForManual(el)) continue;
+      var label = manualLabelFor(el) || '日期选择器';
+      var key = el.id || (el.getAttribute && el.getAttribute('name')) || 'manual_date_' + i;
+      out.push({ key: key, label: label });
+    }
+    return out;
+  }
+
   /* -------------------------------------------------------------- 填充 */
 
   function buildValueMap(resume) {
@@ -482,6 +538,7 @@
     var dryRun = opts.dryRun === true;
 
     var collected = collectFillables();
+    var manualItems = collectManualDatePickers();
     var valueMap = buildValueMap(resume);
     var fieldKeys =
       typeof window.JC.getFieldKeys === 'function' ? window.JC.getFieldKeys(resume) : window.JC.FIELD_KEYS || [];
@@ -525,6 +582,8 @@
         missingItems: plan.missing.map(function (m) { return { key: m.key, label: m.label }; }),
         notFound: plan.notFound.map(function (m) { return m.label; }),
         unmatchedItems: plan.notFound.map(function (m) { return { key: m.key, label: m.label, value: valueMap[m.key] || '' }; }),
+        manualItems: manualItems,
+        manual: manualItems.map(function (m) { return m.label; }),
         failures: [],
         scanned: collected.descriptors.length,
         matched: assignments.length + plan.missing.length,
@@ -544,6 +603,7 @@
     var failures = [];
     var shadowFields = 0;
     var shadowScanned = 0;
+    var presentMissing = [];
 
     for (var s = 0; s < collected.fillables.length; s++) {
       if (collected.fillables[s] && collected.fillables[s].inShadow) shadowScanned++;
@@ -553,6 +613,20 @@
       var a = assignments[i];
       var fillable = collected.fillables[a.index];
       if (!fillable) continue;
+      var desc = collected.descriptors[a.index];
+
+      // 组件日期选择器：本迭代不填，报告标「需手动」，绝不写值
+      if (window.JC && typeof window.JC.isComponentDatePicker === 'function' && window.JC.isComponentDatePicker(desc)) {
+        manualItems.push({ key: a.key, label: a.label });
+        continue;
+      }
+
+      // 经历 end = 至今（present）：不写值，进待填
+      if (window.JC && typeof window.JC.isPresentDate === 'function' && window.JC.isPresentDate(a.value)) {
+        presentMissing.push({ key: a.key, label: a.label });
+        continue;
+      }
+
       // 收集 → 写入之间页面可能重渲染，按 path 重新定位而不是用旧引用
       var el = resolveFillable(fillable);
       if (!el) {
@@ -566,7 +640,18 @@
             continue;
           }
         } else {
-          setNativeValue(el, a.value);
+          var elType = (fillable.type || (el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
+          if (window.JC && typeof window.JC.formatDateForNative === 'function' && (elType === 'month' || elType === 'date')) {
+            setNativeValue(el, window.JC.formatDateForNative(elType, a.value));
+          } else if (
+            window.JC &&
+            typeof window.JC.isDateFormatPlaceholder === 'function' &&
+            window.JC.isDateFormatPlaceholder(desc && desc.placeholder)
+          ) {
+            setNativeValue(el, window.JC.formatDateFor(desc.placeholder, a.value));
+          } else {
+            setNativeValue(el, a.value);
+          }
         }
         highlight(el);
         filledLabels.push(a.label);
@@ -583,11 +668,15 @@
       }
     }
 
-    var missing = plan.missing.map(function (m) { return m.label; });
+    var missing = presentMissing
+      .map(function (m) { return m.label; })
+      .concat(plan.missing.map(function (m) { return m.label; }));
     var notFound = plan.notFound.map(function (m) { return m.label; });
 
     // 迭代 3：报告三区块直接用这三个带 key 的结构，popup 不再靠 label 反查
-    var missingItems = plan.missing.map(function (m) { return { key: m.key, label: m.label }; });
+    var missingItems = presentMissing.concat(
+      plan.missing.map(function (m) { return { key: m.key, label: m.label }; })
+    );
     var unmatchedItems = plan.notFound.map(function (m) {
       return { key: m.key, label: m.label, value: valueMap[m.key] || '' };
     });
@@ -620,6 +709,8 @@
       missingItems: missingItems,
       notFound: notFound,
       unmatchedItems: unmatchedItems,
+      manualItems: manualItems,
+      manual: manualItems.map(function (m) { return m.label; }),
       failures: failures,
       scanned: collected.descriptors.length,
       matched: assignments.length + plan.missing.length,
@@ -655,6 +746,7 @@
           el = document.querySelector(message.selector);
         }
       } catch (e) {
+        void e;
         el = null;
       }
     }

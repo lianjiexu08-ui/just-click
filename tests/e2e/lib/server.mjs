@@ -27,6 +27,7 @@ export async function startFixtureServer() {
     try {
       pathname = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname);
     } catch (e) {
+      void e;
       res.writeHead(400);
       res.end('bad request');
       return;
@@ -75,5 +76,6 @@ export const PAGES = {
   workday: 'workday-shadow-mock.html',
   iframe: 'iframe-page.html',
   sections: 'sections-mock.html',
-  sectionsSingle: 'sections-single-mock.html'
+  sectionsSingle: 'sections-single-mock.html',
+  datefields: 'date-fields-mock.html'
 };

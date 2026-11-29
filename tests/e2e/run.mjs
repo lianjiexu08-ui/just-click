@@ -502,6 +502,45 @@ async function caseSectionSlotShortage() {
   await page.close();
   return `unfilled=${shortages[0].unfilled} message=${shortages[0].message}`;
 }
+/**
+ * 迭代 9 需求 4 用例：原生 type=month/date 不再跳过；
+ * 组件日期选择器（ant-picker / el-date-editor）标「需手动」且不写值。
+ */
+async function caseDateFields() {
+  const { page, tabId, url } = await openMock(PAGES.datefields);
+  const frames = await fillAllFrames(tabId, url);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 未返回 ok：' + JSON.stringify(main));
+
+  // 原生 month/date 不再跳过：会被扫描到（scanned 至少含这 2 个原生控件）
+  expectTrue(
+    main.result.scanned >= 2,
+    `scanned=${main.result.scanned}，期望 >= 2（原生 type=month/date 不再跳过）`
+  );
+
+  // 组件日期选择器进 manualItems，报告里标「需手动」
+  const manual = Array.isArray(main.result.manualItems) ? main.result.manualItems : [];
+  expectTrue(manual.length >= 2, `manualItems=${manual.length}，期望 >= 2（ant-picker + el-date-editor）`);
+  expectTrue(
+    manual.some((m) => /开始时间/.test(m.label)),
+    '需手动里应有「开始时间」：' + JSON.stringify(manual)
+  );
+  expectTrue(
+    manual.some((m) => /结束时间/.test(m.label)),
+    '需手动里应有「结束时间」：' + JSON.stringify(manual)
+  );
+
+  // 组件日期选择器不写值（内部 input 保持空）
+  const values = await page.evaluate(readByIds, ['start-picker-input', 'end-picker', 'start-month', 'end-date']);
+  expectEqual(values['start-picker-input'], '', 'ant-picker 内部 input 被写值了');
+  expectEqual(values['end-picker'], '', 'el-date-editor 被写值了');
+  expectEqual(values['start-month'], '', '原生 month 意外被写值');
+  expectEqual(values['end-date'], '', '原生 date 意外被写值');
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '「提交申请」按钮被点了');
+  await page.close();
+  return `scanned=${main.result.scanned} manualItems=${manual.length}`;
+}
 
 const CASES = [
   { name: 'greenhouse：4 字段 + 高亮 + 开放问题留空 + 不点提交', run: caseGreenhouse },
@@ -513,7 +552,8 @@ const CASES = [
   { name: '迭代 7 预览：干跑不写值 + excludeKeys 排除勾选', run: casePreviewDryRun },
   { name: '迭代 8 开放问题：扫描检出 + 按 selector 填入 + 不提交', run: caseOpenQuestionFill },
   { name: '迭代 9 多段经历：两个开始时间分别填对 + 路径', run: caseSections },
-  { name: '迭代 9 槽位不足：1 槽位 2 条只填第 1 条并提示', run: caseSectionSlotShortage }
+  { name: '迭代 9 槽位不足：1 槽位 2 条只填第 1 条并提示', run: caseSectionSlotShortage },
+  { name: '迭代 9 日期字段：原生 month/date 扫描 + 组件日期选择器需手动不写值', run: caseDateFields }
 ];
 
 /* -------------------------------------------------------------------- 主流程 */

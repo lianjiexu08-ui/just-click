@@ -54,6 +54,7 @@
     try {
       parsed = new URL(url);
     } catch (e) {
+      void e;
       return '该页面';
     }
     if (!/^https?:$/i.test(parsed.protocol)) return '该页面';
@@ -115,9 +116,11 @@
     var notFound = [];
     var sectionNotFilled = [];
     var sectionNotFilledIndex = Object.create(null);
+    var manual = [];
     var assignmentIndex = Object.create(null);
     var missingIndex = Object.create(null);
     var notFoundIndex = Object.create(null);
+    var manualIndex = Object.create(null);
     var scanned = 0;
 
     for (var i = 0; i < list.length; i++) {
@@ -127,6 +130,7 @@
       try {
         label = labelFor(item.url || (result && result.frameUrl) || '');
       } catch (e) {
+        void e;
         label = '该页面';
       }
       if (!label) label = '该页面';
@@ -148,6 +152,7 @@
       var missingItems = ok && Array.isArray(result.missingItems) ? result.missingItems : [];
       var unmatchedItems = ok && Array.isArray(result.unmatchedItems) ? result.unmatchedItems : [];
       var frameSectionNotFilled = ok && Array.isArray(result.sectionNotFilled) ? result.sectionNotFilled : [];
+      var manualItems = ok && Array.isArray(result.manualItems) ? result.manualItems : [];
       var frameScanned = ok && typeof result.scanned === 'number' && isFinite(result.scanned) ? result.scanned : 0;
       scanned += frameScanned;
 
@@ -242,6 +247,20 @@
           existing.message = typeof shortage.message === 'string' ? shortage.message : existing.message;
         }
       }
+
+      for (var man = 0; man < manualItems.length; man++) {
+        var manualItem = manualItems[man];
+        if (!isPlainObject(manualItem) || typeof manualItem.key !== 'string' || !manualItem.key) continue;
+        if (!manualIndex[manualItem.key]) {
+          manualIndex[manualItem.key] = {
+            key: manualItem.key,
+            label: typeof manualItem.label === 'string' && manualItem.label ? manualItem.label : manualItem.key,
+            frames: []
+          };
+          manual.push(manualIndex[manualItem.key]);
+        }
+        pushFrameLabel(manualIndex[manualItem.key], label);
+      }
     }
 
     return {
@@ -249,9 +268,10 @@
       missing: missing,
       notFound: notFound,
       sectionNotFilled: sectionNotFilled,
+      manual: manual,
       frames: outFrames,
       scanned: scanned,
-      empty: assignments.length === 0 && missing.length === 0 && notFound.length === 0
+      empty: assignments.length === 0 && missing.length === 0 && notFound.length === 0 && manual.length === 0
     };
   }
 

@@ -62,6 +62,7 @@
       filled: [],
       missing: [],
       unmatched: [],
+      manual: [],
       counts: { filled: 0, missing: 0, unmatched: 0 },
       total: 0,
       at: at || new Date().toISOString()
@@ -89,6 +90,7 @@
     var assignments = Array.isArray(source.assignments) ? source.assignments : [];
     var missingRaw = Array.isArray(source.missing) ? source.missing : [];
     var notFoundRaw = Array.isArray(source.notFound) ? source.notFound : [];
+    var manualRaw = Array.isArray(source.manual) ? source.manual : [];
 
     var report = emptyReport(at);
     var filledKeys = Object.create(null);
@@ -124,6 +126,18 @@
       report.unmatched.push(unmatchedItem);
     }
 
+    // 迭代 9：组件日期选择器等「需手动」条目，不写值，只提示
+    var seenManual = Object.create(null);
+    for (var man = 0; man < manualRaw.length; man++) {
+      var manualRawItem = manualRaw[man];
+      if (!manualRawItem || typeof manualRawItem.key !== 'string') continue;
+      if (seenManual[manualRawItem.key]) continue;
+      seenManual[manualRawItem.key] = true;
+      var manualItem = { key: manualRawItem.key, label: manualRawItem.label || manualRawItem.key };
+      if (Array.isArray(manualRawItem.frames) && manualRawItem.frames.length) manualItem.frames = manualRawItem.frames.slice();
+      report.manual.push(manualItem);
+    }
+
     report.counts = {
       filled: report.filled.length,
       missing: report.missing.length,
@@ -155,7 +169,8 @@
     var plan = {
       assignments: Array.isArray(source.filledItems) ? source.filledItems : [],
       missing: Array.isArray(source.missingItems) ? source.missingItems : [],
-      notFound: Array.isArray(source.unmatchedItems) ? source.unmatchedItems : []
+      notFound: Array.isArray(source.unmatchedItems) ? source.unmatchedItems : [],
+      manual: Array.isArray(source.manualItems) ? source.manualItems : []
     };
     if (!plan.assignments.length && Array.isArray(source.filledLabels)) {
       for (var i = 0; i < source.filledLabels.length; i++) {
@@ -210,13 +225,20 @@
       var u = data.unmatched[n];
       lines.push('- ' + u.label + (u.value ? ' = ' + u.value : ''));
     }
+    lines.push('');
 
     if ((data.sectionNotFilled || []).length) {
-      lines.push('');
       lines.push('【槽位不足 ' + data.sectionNotFilled.length + ' 项】');
       for (var sf = 0; sf < data.sectionNotFilled.length; sf++) {
         lines.push('- ' + (data.sectionNotFilled[sf].message || data.sectionNotFilled[sf].label));
       }
+      lines.push('');
+    }
+
+    lines.push('【需手动 ' + (data.manual || []).length + ' 项】');
+    if (!(data.manual || []).length) lines.push('- （无）');
+    for (var mn = 0; mn < (data.manual || []).length; mn++) {
+      lines.push('- ' + data.manual[mn].label);
     }
     return lines.join('\n');
   }

@@ -45,6 +45,9 @@
     blockMissing: document.getElementById('block-missing'),
     missingTitle: document.getElementById('missing-title'),
     missingList: document.getElementById('missing-list'),
+    blockManual: document.getElementById('block-manual'),
+    manualTitle: document.getElementById('manual-title'),
+    manualList: document.getElementById('manual-list'),
     blockUnmatched: document.getElementById('block-unmatched'),
     unmatchedTitle: document.getElementById('unmatched-title'),
     unmatchedList: document.getElementById('unmatched-list'),
@@ -426,6 +429,28 @@
     });
   }
 
+  function renderManualList(report) {
+    els.manualList.innerHTML = '';
+    var list = report.manual || [];
+    els.blockManual.hidden = list.length === 0;
+    setText(els.manualTitle, '需手动 ' + list.length + ' 项');
+    list.forEach(function (item) {
+      var li = document.createElement('li');
+      li.className = 'report-item muted';
+      var key = document.createElement('span');
+      key.className = 'ri-key';
+      key.textContent = item.label;
+      li.appendChild(key);
+      if (item.frames && item.frames.length > 1) {
+        var fromFrames = document.createElement('span');
+        fromFrames.className = 'mr-frames';
+        fromFrames.textContent = '（' + item.frames.join('、') + '）';
+        li.appendChild(fromFrames);
+      }
+      els.manualList.appendChild(li);
+    });
+  }
+
   function renderReport(report) {
     if (!report) return;
     lastReport = report;
@@ -440,6 +465,7 @@
     els.copyStatus.textContent = '';
     renderFilledList(report);
     renderMissingList(report);
+    renderManualList(report);
     renderUnmatchedList(report);
     renderSlotsList(report);
   }
