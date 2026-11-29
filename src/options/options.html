@@ -40,6 +40,17 @@
 
       <div id="template"></div>
 
+      <section class="card" id="sections-section">
+        <div class="group-head">
+          <h2>经历</h2>
+          <span class="group-count" id="sections-count">已填 0 / 0</span>
+        </div>
+        <p class="section-hint">
+          教育、实习/工作、项目各算一段。按模块增删记录、上移 / 下移，每一项失焦即保存；每类最多 10 条。
+        </p>
+        <div id="sections-body" class="sections-body"></div>
+      </section>
+
       <section class="card ai" id="ai-section">
         <div class="ai-head">
           <h2>AI 简历导入（自带 API Key）</h2>
@@ -101,7 +112,7 @@
           </div>
           <p class="section-hint">
             AI 给的值可以直接改；不想写的行勾「跳过」；已有值的行默认保留原值，勾「覆盖」才替换。
-            AI 没给值的字段不会覆盖你已填的内容。
+            多段经历按「模块 › 第几条」分组展示；AI 没给值的字段不会覆盖你已填的内容。
           </p>
           <div class="ai-table-wrap">
             <table class="ai-table">
@@ -182,6 +193,7 @@
     <script src="../lib/rules.js"></script>
     <script src="../lib/storage.js"></script>
     <script src="../lib/template.js"></script>
+    <script src="../lib/sections-editor.js"></script>
     <script src="../lib/supplement.js"></script>
     <script src="../lib/pending.js"></script>
     <script src="../lib/ai.js"></script>

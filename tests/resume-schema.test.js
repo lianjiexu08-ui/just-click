@@ -247,6 +247,25 @@ test('别名兼容：customFields 删掉单值 key 后仍从 education[0] 取值
   assert.equal(S.resolveValue(resume, 'education'), '本科');
 });
 
+test('v3 删掉最后一条教育记录后，保存不会从 legacy 单值字段复活', () => {
+  const v3 = S.migrateResume({
+    version: 2,
+    customFields: [
+      { key: 'school', label: '学校', value: '北大' },
+      { key: 'major', label: '专业', value: '计算机' },
+      { key: 'degree', label: '学历', value: '本科' },
+      { key: 'graduation_year', label: '毕业年份', value: '2021' }
+    ]
+  });
+  assert.equal(v3.sections.education.length, 1);
+  assert.equal(v3.sections.education[0].school, '北大');
+
+  // 用户在经历区删掉最后一条教育记录
+  v3.sections.education = [];
+  const again = S.validateResume(v3).resume;
+  assert.equal(again.sections.education.length, 0, 'v3 用户删掉教育记录后不应复活');
+});
+
 test('validateResume：模块超过 10 条给出明确错误，并截断到 10 条', () => {
   const education = [];
   for (let i = 0; i < 11; i++) education.push({ id: 'e' + i, school: '学校' + i });

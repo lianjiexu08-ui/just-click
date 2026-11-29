@@ -108,6 +108,20 @@
     project: ['name', 'role', 'start', 'end', 'description']
   };
 
+  /** 三个模块的中文名（options 页 / AI 导入 / 校验错误共用） */
+  var SECTION_LABELS = {
+    education: '教育经历',
+    work: '实习/工作经历',
+    project: '项目经历'
+  };
+
+  /** 每个模块字段的中文名（options 页「经历」区与 AI 导入提示词共用） */
+  var SECTION_FIELD_LABELS = {
+    education: { school: '学校', major: '专业', degree: '学历', start: '开始时间', end: '结束时间', gpa: 'GPA' },
+    work: { company: '公司', title: '职位', start: '开始时间', end: '结束时间', description: '工作描述' },
+    project: { name: '项目名称', role: '担任角色', start: '开始时间', end: '结束时间', description: '项目描述' }
+  };
+
   var SECTION_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
   /** v2 单值 key → sections.education[0].* 的别名 */
@@ -446,15 +460,16 @@
 
   /**
    * 归一化 sections，并完成 v2 → v3 的 education[0] 播种。
-   * 播种只在 education 为空时发生（幂等）：v3 再迁移一次不会重复播种。
+   * 播种只在「从 < v3 版本迁移过来」且 education 为空时发生（幂等）：
+   * 已经是 v3 的用户删掉最后一条教育记录后，不会从旧单值字段复活。
    */
-  function migrateSections(raw, resume) {
+  function migrateSections(raw, resume, seedLegacy) {
     var rawSections = isPlainObject(raw) ? raw : {};
     var education = migrateSectionRecords('education', rawSections.education);
     var work = migrateSectionRecords('work', rawSections.work);
     var project = migrateSectionRecords('project', rawSections.project);
 
-    if (resume && education.length === 0) {
+    if (resume && education.length === 0 && seedLegacy !== false) {
       var legacy = legacyEducationValues(resume);
       if (hasLegacyEducation(legacy)) {
         education = [buildLegacyEducationRecord(legacy)];
@@ -518,7 +533,9 @@
     out.customFields = migrateCustomFields(raw.customFields);
     out.fullNameManual = raw.fullNameManual === true;
     out.presetsSeeded = raw.presetsSeeded === true;
-    out.sections = migrateSections(raw.sections, out);
+    // 只在从 < v3（或没有 version）迁移过来时播种 legacy 教育字段；v3 用户删掉记录后不复活
+    var legacySeed = !(typeof raw.version === 'number' && raw.version >= 3);
+    out.sections = migrateSections(raw.sections, out, legacySeed);
     return out;
   }
 
@@ -543,10 +560,9 @@
       return { errors: errors };
     }
 
-    var labels = { education: '教育经历', work: '实习/工作经历', project: '项目经历' };
     for (var m = 0; m < SECTION_MODULES.length; m++) {
       var module = SECTION_MODULES[m];
-      var label = labels[module];
+      var label = SECTION_LABELS[module];
       var list = raw[module];
       if (list === undefined || list === null) continue;
       if (!Array.isArray(list)) {
@@ -844,6 +860,8 @@
     SECTION_MAX_RECORDS: SECTION_MAX_RECORDS,
     SECTION_VALUE_MAX: SECTION_VALUE_MAX,
     SECTION_FIELDS: SECTION_FIELDS,
+    SECTION_LABELS: SECTION_LABELS,
+    SECTION_FIELD_LABELS: SECTION_FIELD_LABELS,
     SECTION_DATE_RE: SECTION_DATE_RE,
     SECTION_ALIASES: SECTION_ALIASES,
     migrateSections: migrateSections,

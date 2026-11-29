@@ -52,7 +52,9 @@
     statsExport: document.getElementById('stats-export'),
     statsClear: document.getElementById('stats-clear'),
     statsRefresh: document.getElementById('stats-refresh'),
-    statsStatus: document.getElementById('stats-status')
+    statsStatus: document.getElementById('stats-status'),
+    sectionsBody: document.getElementById('sections-body'),
+    sectionsCount: document.getElementById('sections-count')
   };
 
   var model = null;
@@ -166,8 +168,11 @@
   function updateCompleteness() {
     groups = window.JC.templatesFor(model, { seed: false });
     var stats = window.JC.computeCompleteness(groups, model);
-    els.completenessTotal.textContent = stats.filled + ' / ' + stats.total;
-    els.completenessBar.style.width = stats.percent + '%';
+    var sstats = window.JC.sectionCompleteness(model.sections);
+    var total = stats.total + sstats.total;
+    var filled = stats.filled + sstats.filled;
+    els.completenessTotal.textContent = filled + ' / ' + total;
+    els.completenessBar.style.width = (total ? Math.round((filled / total) * 100) : 0) + '%';
 
     for (var i = 0; i < stats.groups.length; i++) {
       var detail = stats.groups[i];
@@ -176,6 +181,7 @@
       var bar = document.querySelector('[data-group-bar="' + detail.id + '"] i');
       if (bar) bar.style.width = detail.percent + '%';
     }
+    updateSectionCompleteness();
     return stats;
   }
 
@@ -385,6 +391,271 @@
       els.template.appendChild(section);
     }
     updateCompleteness();
+  }
+
+  /* ------------------------------------------------------------ 经历区（迭代 9A） */
+
+  function sectionFieldMeta(module) {
+    return {
+      label: window.JC.SECTION_LABELS[module],
+      fields: window.JC.SECTION_FIELDS[module] || [],
+      labels: window.JC.SECTION_FIELD_LABELS[module] || {}
+    };
+  }
+
+  function setSectionField(module, id, field, raw) {
+    var list = model.sections && model.sections[module];
+    if (!Array.isArray(list)) return;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) {
+        list[i][field] = raw;
+        return;
+      }
+    }
+  }
+
+  function sectionFieldInput(module, record, field, label) {
+    var multiline = field === 'description';
+    var isDate = field === 'start' || field === 'end';
+    var input = document.createElement(multiline ? 'textarea' : 'input');
+    input.id = 'sec-' + module + '-' + record.id + '-' + field;
+    input.setAttribute('data-module', module);
+    input.setAttribute('data-record-id', record.id);
+    input.setAttribute('data-section-field', field);
+    input.autocomplete = 'off';
+    if (multiline) {
+      input.rows = 3;
+      input.placeholder = '简要描述职责与产出';
+    } else {
+      input.type = 'text';
+      if (field === 'start') input.placeholder = 'YYYY-MM';
+      else if (field === 'end') input.placeholder = 'YYYY-MM 或 present';
+      else input.placeholder = label;
+    }
+    input.value = record[field] || '';
+
+    var wrap = document.createElement('div');
+    wrap.className = 'field' + (multiline ? ' wide' : '');
+    var labelEl = document.createElement('label');
+    labelEl.textContent = label;
+    labelEl.setAttribute('for', input.id);
+    wrap.appendChild(labelEl);
+    wrap.appendChild(input);
+
+    if (isDate) {
+      // 日期框：输入过程不落盘（避免 400ms 防抖把半截日期存成非法值），失焦归一后再存。
+      var hint = document.createElement('span');
+      hint.className = 'field-error';
+      hint.hidden = true;
+      wrap.appendChild(hint);
+
+      input.addEventListener('input', function () {
+        hint.hidden = true;
+        input.classList.remove('invalid');
+      });
+      input.addEventListener('blur', function () {
+        var raw = input.value;
+        if (!raw.trim()) {
+          setSectionField(module, record.id, field, '');
+          saver.push(model);
+          saver.flush();
+          return;
+        }
+        var normalized = window.JC.normalizeSectionDate(raw, field === 'end');
+        if (normalized) {
+          input.value = normalized;
+          setSectionField(module, record.id, field, normalized);
+          saver.push(model);
+          saver.flush();
+        } else {
+          hint.textContent = '需为 YYYY-MM' + (field === 'end' ? ' 或 present' : '');
+          hint.hidden = false;
+          input.classList.add('invalid');
+          // 不把非法值写进 model / 不落盘，避免整份简历存不进
+        }
+      });
+    } else {
+      input.addEventListener('input', function () {
+        setSectionField(module, record.id, field, input.value);
+        saver.push(model);
+        updateSectionCompleteness();
+      });
+      input.addEventListener('blur', function () {
+        setSectionField(module, record.id, field, input.value);
+        saver.push(model);
+        saver.flush();
+      });
+    }
+
+    return wrap;
+  }
+
+  function sectionRecordCard(module, record, index, total) {
+    var meta = sectionFieldMeta(module);
+    var card = document.createElement('div');
+    card.className = 'section-record';
+    card.setAttribute('data-module', module);
+    card.setAttribute('data-record-id', record.id);
+
+    var head = document.createElement('div');
+    head.className = 'section-record-head';
+    var title = document.createElement('strong');
+    title.textContent = meta.label + ' › 第 ' + (index + 1) + ' 条';
+    head.appendChild(title);
+
+    var actions = document.createElement('div');
+    actions.className = 'section-record-actions';
+
+    var up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'ghost small';
+    up.textContent = '上移';
+    up.disabled = index === 0;
+    up.addEventListener('click', function () {
+      var result = window.JC.moveSectionRecord(model, module, record.id, 'up');
+      if (!result.ok) {
+        showErrors([result.error], 'warn');
+        return;
+      }
+      model = result.resume;
+      persist().then(renderSections);
+    });
+    actions.appendChild(up);
+
+    var down = document.createElement('button');
+    down.type = 'button';
+    down.className = 'ghost small';
+    down.textContent = '下移';
+    down.disabled = index === total - 1;
+    down.addEventListener('click', function () {
+      var result = window.JC.moveSectionRecord(model, module, record.id, 'down');
+      if (!result.ok) {
+        showErrors([result.error], 'warn');
+        return;
+      }
+      model = result.resume;
+      persist().then(renderSections);
+    });
+    actions.appendChild(down);
+
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'danger small';
+    del.textContent = '删除';
+    del.addEventListener('click', function () {
+      if (!window.confirm('确定删除这条' + meta.label + '？记录里的内容会被清掉。')) return;
+      var result = window.JC.removeSectionRecord(model, module, record.id);
+      if (!result.ok) {
+        showErrors([result.error], 'warn');
+        return;
+      }
+      model = result.resume;
+      persist().then(renderSections);
+    });
+    actions.appendChild(del);
+
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    var grid = document.createElement('div');
+    grid.className = 'section-fields';
+    for (var f = 0; f < meta.fields.length; f++) {
+      var field = meta.fields[f];
+      grid.appendChild(sectionFieldInput(module, record, field, meta.labels[field] || field));
+    }
+    card.appendChild(grid);
+    return card;
+  }
+
+  function renderSectionModule(module) {
+    var meta = sectionFieldMeta(module);
+    var list = (model.sections && model.sections[module]) || [];
+
+    var block = document.createElement('div');
+    block.className = 'section-module';
+    block.setAttribute('data-section-module', module);
+
+    var head = document.createElement('div');
+    head.className = 'section-module-head';
+    var title = document.createElement('h3');
+    title.textContent = meta.label;
+    head.appendChild(title);
+    var count = document.createElement('span');
+    count.className = 'group-count';
+    count.setAttribute('data-section-count', module);
+    head.appendChild(count);
+    block.appendChild(head);
+
+    var bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.setAttribute('data-section-bar', module);
+    bar.appendChild(document.createElement('i'));
+    block.appendChild(bar);
+
+    if (!list.length) {
+      var empty = document.createElement('div');
+      empty.className = 'section-empty';
+      var p = document.createElement('p');
+      p.textContent = '还没有' + meta.label + '，点「添加一条」开始填写。';
+      empty.appendChild(p);
+      block.appendChild(empty);
+    } else {
+      var records = document.createElement('div');
+      records.className = 'section-records';
+      for (var r = 0; r < list.length; r++) {
+        records.appendChild(sectionRecordCard(module, list[r], r, list.length));
+      }
+      block.appendChild(records);
+    }
+
+    var footer = document.createElement('div');
+    footer.className = 'actions';
+    var addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'ghost small';
+    addBtn.textContent = '+ 添加一条';
+    addBtn.addEventListener('click', function () {
+      var result = window.JC.addSectionRecord(model, module);
+      if (!result.ok) {
+        showErrors([result.error], 'warn');
+        return;
+      }
+      model = result.resume;
+      persist().then(function () {
+        renderSections();
+        var first = document.querySelector(
+          '[data-module="' + module + '"][data-record-id="' + result.record.id + '"] input, ' +
+          '[data-module="' + module + '"][data-record-id="' + result.record.id + '"] textarea'
+        );
+        if (first) first.focus();
+      });
+    });
+    footer.appendChild(addBtn);
+    block.appendChild(footer);
+
+    return block;
+  }
+
+  function renderSections() {
+    els.sectionsBody.innerHTML = '';
+    var modules = window.JC.SECTION_MODULES || ['education', 'work', 'project'];
+    for (var m = 0; m < modules.length; m++) {
+      els.sectionsBody.appendChild(renderSectionModule(modules[m]));
+    }
+    updateSectionCompleteness();
+  }
+
+  function updateSectionCompleteness() {
+    var stats = window.JC.sectionCompleteness(model.sections);
+    els.sectionsCount.textContent = '已填 ' + stats.filled + ' / ' + stats.total;
+    for (var i = 0; i < stats.modules.length; i++) {
+      var m = stats.modules[i];
+      var count = document.querySelector('[data-section-count="' + m.module + '"]');
+      if (count) count.textContent = m.records + ' 条 · 已填 ' + m.filled + ' / ' + m.total;
+      var bar = document.querySelector('[data-section-bar="' + m.module + '"] i');
+      if (bar) bar.style.width = m.percent + '%';
+    }
+    return stats;
   }
 
   /* ------------------------------------------------------------ 待填清单 */
@@ -732,6 +1003,7 @@
       }
       model = saved.resume;
       renderGroups();
+      renderSections();
       renderPending();
       await loadRules();
       var notices = (parsed.warnings || []).concat(saved.warnings || []);
@@ -752,6 +1024,7 @@
     model = seeded.resume;
     await persist();
     renderGroups();
+    renderSections();
     showErrors(null);
     setStatus('已清空', 'ok');
   }
@@ -887,9 +1160,25 @@
   function renderAiPreview(meta) {
     var rows = aiState.rows;
     els.aiPreviewBody.innerHTML = '';
+    var lastGroup = null;
 
     for (var i = 0; i < rows.length; i++) {
       (function (row) {
+        if (row.groupLabel) {
+          if (row.groupLabel !== lastGroup) {
+            lastGroup = row.groupLabel;
+            var headTr = document.createElement('tr');
+            headTr.className = 'ai-group-head';
+            var headTd = document.createElement('td');
+            headTd.colSpan = 5;
+            headTd.textContent = row.groupLabel;
+            headTr.appendChild(headTd);
+            els.aiPreviewBody.appendChild(headTr);
+          }
+        } else {
+          lastGroup = null;
+        }
+
         var tr = document.createElement('tr');
         tr.setAttribute('data-ai-row', row.key);
         if (row.conflict) tr.className = 'conflict';
@@ -992,11 +1281,12 @@
         setAiStatus('解析失败：' + result.message, 'warn');
         return;
       }
-      aiState.rows = window.JC.previewRows(result.fields, model, specs);
+      var sectionRows = window.JC.previewSectionRows(result.sections, model);
+      aiState.rows = window.JC.previewRows(result.fields, model, specs).concat(sectionRows);
       renderAiPreview(result);
       var ignored = result.ignored && result.ignored.length ? '，忽略 ' + result.ignored.length + ' 个未知 key' : '';
       setAiStatus(
-        'AI 抽到 ' + result.fields.length + ' 个字段' + ignored + '。核对下面的预览，确认后才写入。',
+        'AI 抽到 ' + aiState.rows.length + ' 个字段' + ignored + '。核对下面的预览，确认后才写入。',
         'ok'
       );
     } catch (error) {
@@ -1022,6 +1312,7 @@
     // 先重算模板分组（新字段要出现在第三组），再重绘
     updateCompleteness();
     renderGroups();
+    renderSections();
     renderPending();
     els.aiPreview.hidden = true;
     aiState.rows = [];
@@ -1114,6 +1405,7 @@
         if (saved.ok) model = saved.resume;
       }
       renderGroups();
+      renderSections();
       applyLoadedStatus();
       showErrors(null);
     } catch (e) {
