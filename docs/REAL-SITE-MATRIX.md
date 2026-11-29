@@ -1,4 +1,4 @@
-# 真实站点回归矩阵（迭代 7）
+# 真实站点回归矩阵（0.9.0）
 
 目的：mock E2E 全绿 ≠ 真实站点可填。本矩阵把「声称支持」的每个站点拆成可核对的行，
 标注每一行的验证方式与状态。**登录态站点必须人工执行**（见 docs/MANUAL-TEST.md），
@@ -6,13 +6,13 @@
 
 状态图例：✅ 已验证　⚠️ 部分字段可填　❌ 不可填　⬜ 待回归
 
-## 矩阵（0.8.0 基线）
+## 矩阵（0.9.0 基线）
 
 | 站点 | 适配方式 | 自动化覆盖 | 真实回归 | 备注 |
 | --- | --- | --- | --- | --- |
-| Greenhouse（公开职位页） | ATS 精确规则 | E2E mock 4 字段 + iframe 嵌入 | ⬜ 待执行 | 找任一 `boards.greenhouse.io/*` 公开职位页即可，无需登录 |
-| Lever（公开职位页） | ATS 精确规则 | 无独立 fixture（走通用启发式） | ⬜ 待执行 | `jobs.lever.co/*` 公开页 |
-| Workday（公开职位页） | ATS 精确规则 + Shadow DOM | E2E mock 两层 shadow | ⬜ 待执行 | 真实 Workday shadow 层数可能更深，重点验证 `>>>` 路径重建 |
+| Greenhouse（公开职位页） | ATS 精确规则 | E2E mock 4 字段 + iframe 嵌入 | ✅ 2026-11-30 / 0.9.0：4 字段正确，未提交 | Robinhood 公开页；`boards.greenhouse.io` 实测跳转至 `job-boards.greenhouse.io` |
+| Lever（公开职位页） | ATS 精确规则 | 无独立 fixture（走通用启发式） | ✅ 2026-11-30 / 0.9.0：姓名、邮箱、电话正确，未提交 | Veeva 公开页；通用启发式将 `fullName` 合并填入 `name` |
+| Workday（公开职位页） | ATS 精确规则 + Shadow DOM | E2E mock 两层 shadow | ⚠️ 2026-11-30 / 0.9.0：基础 4 字段正确，但误填电话分机，未提交 | Adobe 公开页；本次 My Information 字段在主 DOM（未出现 Shadow DOM） |
 | Boss 直聘（快速投递弹窗） | 站点规则（sites 隔离） | E2E mock 弹窗 3 字段 | ⬜ 待执行（需登录） | 重点：`.dialog` 容器约束在真实弹窗是否仍命中 |
 | 智联招聘 | 站点规则 | smoke 字段样本 | ⬜ 待执行（需登录） | |
 | 51job | 站点规则 | smoke 字段样本 | ⬜ 待执行（需登录） | |
@@ -29,11 +29,31 @@
 
 | 字段 | Greenhouse | Lever | Workday |
 | --- | --- | --- | --- |
-| 姓 / 名 | | | |
-| 邮箱 | | | |
-| 电话 | | | |
-| 开放问题是否保持空（未开 AI 起草时） | | | |
-| 填充后是否未触发提交 | | | |
+| 姓 / 名 | ✓ `first_name=三` / `last_name=张` | ✓ `name=张三`（页面只有 Full name） | ✓ `legalName--firstName=三` / `legalName--lastName=张` |
+| 邮箱 | ✓ `email=zhangsan@example.com` | ✓ `email=zhangsan@example.com` | ✓ `emailAddress=zhangsan@example.com` |
+| 电话 | ✓ `phone=13800138000` | ✓ `phone=13800138000` | 部分：`phoneNumber` 正确，但 `extension` 也误填同值（见下方问题清单） |
+| 开放问题是否保持空（未开 AI 起草时） | ✓ 两个 `If you answered...` 开放问题均保持空 | ✓ / N/A：本页无开放问题文本框 | ✓ / N/A：My Information 无开放问题文本框 |
+| 填充后是否未触发提交 | ✓ URL 不变、submit 事件 0 | ✓ URL 不变、submit 事件 0 | ✓ URL 不变、submit 事件 0 |
+
+### 0.9.0 公开页实测记录（2026-11-30）
+
+测试环境：本机 Chromium + `dist/` 扩展（0.9.0），通过真实 popup「一键填充当前页面」按钮执行。
+测试简历经 `validateResume` 校验：姓 `张`、名 `三`、邮箱 `zhangsan@example.com`、电话 `13800138000`，
+并含一条北京大学教育经历。全程未开 AI 起草、未点击站点提交/下一步按钮。
+
+| 站点 / 用例 | 实际职位页 URL | 填充后截图 |
+| --- | --- | --- |
+| Greenhouse / JC7-RS-01 | <https://boards.greenhouse.io/robinhood/jobs/8379685> | [greenhouse-after.png](evidence/jc-7/greenhouse-after.png) |
+| Lever / JC7-RS-02 | <https://jobs.lever.co/veeva/7aa28efd-044d-4a16-a6ea-c379fdeaf888/apply> | [lever-after.png](evidence/jc-7/lever-after.png) |
+| Workday / JC7-RS-03 | <https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced/job/XMLNAME-2027-MBA-University-Graduate---Product-Manager_R171900/apply/applyManually> | [workday-after.png](evidence/jc-7/workday-after.png) |
+
+#### 问题清单（本单只记录，不修规则）
+
+- **JC7-RS-03-P1 / Workday / 电话（⚠️ 部分）**：`Phone Number` 正确填入 `13800138000`，
+  但 `Phone Extension` 也被填入同一号码；分机应留空。
+  DOM：`id="phoneNumber--extension"`、`name="extension"`、`label="Phone Extension"`。
+  期望 key：无（不应匹配任何简历字段；`phone` 应只落入 `id="phoneNumber--phoneNumber"` / `name="phoneNumber"`）。
+  复现：打开上方 Adobe URL，等待 My Information 表单出现，点击 popup「一键填充当前页面」，向下滚动至 Phone 区域。
 
 ### 登录态部分（国内 5 站）
 
