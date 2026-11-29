@@ -130,3 +130,177 @@ test('FORM_FIELDS 覆盖全部可识别字段且路径合法', () => {
     }
   }
 });
+
+/* ------------------------------------------------------------ 迭代 9：schema v3 */
+
+test('createEmptyResume 是 v3，且带三个空的 sections 模块', () => {
+  const resume = S.createEmptyResume();
+  assert.equal(resume.version, 3);
+  assert.deepEqual(resume.sections, { education: [], work: [], project: [] });
+  assert.deepEqual(S.SECTION_MODULES, ['education', 'work', 'project']);
+  assert.deepEqual(S.SECTION_FIELDS.education, ['school', 'major', 'degree', 'start', 'end', 'gpa']);
+  assert.deepEqual(S.SECTION_FIELDS.work, ['company', 'title', 'start', 'end', 'description']);
+  assert.deepEqual(S.SECTION_FIELDS.project, ['name', 'role', 'start', 'end', 'description']);
+});
+
+test('v2 单值字段迁移成 v3，并播种 education[0]', () => {
+  const v2 = {
+    version: 2,
+    basics: { fullName: '张三', email: 'z@example.com' },
+    summary: '5 年前端',
+    customFields: [
+      { key: 'school', label: '学校', value: '北京大学' },
+      { key: 'major', label: '专业', value: '计算机科学与技术' },
+      { key: 'degree', label: '学历', value: '本科' },
+      { key: 'graduation_year', label: '毕业年份', value: '2021' }
+    ]
+  };
+
+  const out = S.migrateResume(v2);
+  assert.equal(out.version, 3);
+  assert.equal(out.basics.fullName, '张三');
+  assert.equal(out.basics.email, 'z@example.com');
+  assert.equal(out.summary, '5 年前端');
+
+  assert.equal(out.sections.education.length, 1);
+  assert.equal(out.sections.education[0].id, 'edu-1');
+  assert.equal(out.sections.education[0].school, '北京大学');
+  assert.equal(out.sections.education[0].major, '计算机科学与技术');
+  assert.equal(out.sections.education[0].degree, '本科');
+  assert.equal(out.sections.education[0].end, '2021-06');
+  assert.equal(out.sections.education[0].start, '');
+  assert.deepEqual(out.sections.work, []);
+  assert.deepEqual(out.sections.project, []);
+});
+
+test('migrateResume 幂等：v3 再迁移一次结果不变', () => {
+  const v2 = {
+    version: 2,
+    customFields: [
+      { key: 'school', label: '学校', value: '清华' },
+      { key: 'major', label: '专业', value: '电子' },
+      { key: 'degree', label: '学历', value: '硕士' },
+      { key: 'graduation_year', label: '毕业年份', value: '2023' }
+    ]
+  };
+
+  const once = S.migrateResume(v2);
+  const twice = S.migrateResume(once);
+  assert.deepEqual(twice, once);
+  assert.equal(twice.sections.education.length, 1);
+  assert.equal(twice.sections.education[0].id, 'edu-1');
+});
+
+test('v2 迁移不丢字段值：basics / customFields / 标记 全保留', () => {
+  const v2 = {
+    version: 2,
+    basics: { fullName: '张三', email: 'z@example.com' },
+    summary: '5 年',
+    experience: '经验',
+    customFields: [
+      { key: 'school', label: '学校', value: '北大', group: 'extra', preset: true },
+      { key: 'expected_salary', label: '期望薪资', value: '30k' }
+    ],
+    updatedAt: '2024-01-01T00:00:00.000Z',
+    fullNameManual: true,
+    presetsSeeded: true
+  };
+
+  const out = S.migrateResume(v2);
+  assert.equal(out.basics.fullName, '张三');
+  assert.equal(out.basics.email, 'z@example.com');
+  assert.equal(out.summary, '5 年');
+  assert.equal(out.experience, '经验');
+  assert.equal(out.updatedAt, '2024-01-01T00:00:00.000Z');
+  assert.equal(out.fullNameManual, true);
+  assert.equal(out.presetsSeeded, true);
+  assert.deepEqual(out.customFields, v2.customFields);
+});
+
+test('别名兼容：单值 key 能通过 education[0].* 取到值', () => {
+  const resume = S.migrateResume({
+    version: 2,
+    customFields: [
+      { key: 'school', label: '学校', value: '清华' },
+      { key: 'major', label: '专业', value: '计算机' },
+      { key: 'degree', label: '学历', value: '硕士' },
+      { key: 'graduation_year', label: '毕业年份', value: '2023' }
+    ]
+  });
+
+  assert.equal(S.resolveValue(resume, 'school'), '清华');
+  assert.equal(S.resolveValue(resume, 'major'), '计算机');
+  assert.equal(S.resolveValue(resume, 'degree'), '硕士');
+  assert.equal(S.resolveValue(resume, 'education'), '硕士', 'canonical 学历 key 应回落到 degree');
+  assert.equal(S.resolveValue(resume, 'graduation_year'), '2023-06');
+});
+
+test('别名兼容：customFields 删掉单值 key 后仍从 education[0] 取值', () => {
+  const resume = S.createEmptyResume();
+  resume.sections.education = [
+    { id: 'edu-1', school: '复旦', major: '数学', degree: '本科', start: '2017-09', end: '2021-06', gpa: '3.8' }
+  ];
+
+  assert.equal(S.resolveValue(resume, 'school'), '复旦');
+  assert.equal(S.resolveValue(resume, 'major'), '数学');
+  assert.equal(S.resolveValue(resume, 'degree'), '本科');
+  assert.equal(S.resolveValue(resume, 'education'), '本科');
+});
+
+test('validateResume：模块超过 10 条给出明确错误，并截断到 10 条', () => {
+  const education = [];
+  for (let i = 0; i < 11; i++) education.push({ id: 'e' + i, school: '学校' + i });
+
+  const result = S.validateResume({ sections: { education } });
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((e) => e.includes('最多 10 条')), `应报条数上限：${result.errors}`);
+  assert.equal(result.resume.sections.education.length, 10);
+});
+
+test('validateResume：错误日期格式给出明确错误，present 合法', () => {
+  const bad = S.validateResume({
+    sections: {
+      education: [{ id: 'e1', school: '北大', start: '2017/09', end: '2021.06' }],
+      work: [{ id: 'w1', company: 'X', start: '2021', end: 'present-now' }]
+    }
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((e) => e.includes('.start 需为 YYYY-MM')), `应报 start 格式：${bad.errors}`);
+  assert.ok(bad.errors.some((e) => e.includes('.end 需为 YYYY-MM 或 present')), `应报 end 格式：${bad.errors}`);
+
+  const ok = S.validateResume({
+    sections: {
+      work: [{ id: 'w1', company: 'X', title: '工程师', start: '2021-07', end: 'present', description: '负责……' }]
+    }
+  });
+  assert.equal(ok.ok, true, `present 应合法：${ok.errors}`);
+});
+
+test('validateResume：超长字段给出明确错误', () => {
+  const long = 'x'.repeat(S.SECTION_VALUE_MAX + 1);
+  const result = S.validateResume({
+    sections: { work: [{ id: 'w1', company: long }] }
+  });
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((e) => e.includes('company') && e.includes('不能超过')),
+    `应报超长字段：${result.errors}`
+  );
+});
+
+test('exportJSON / importJSON 包含 sections 且往返不丢', () => {
+  const resume = S.createEmptyResume();
+  resume.sections.education = [
+    { id: 'edu-1', school: '北大', major: '计算机', degree: '本科', start: '2017-09', end: '2021-06', gpa: '3.8' }
+  ];
+  resume.sections.work = [
+    { id: 'work-1', company: 'X 公司', title: '工程师', start: '2021-07', end: 'present', description: '负责……' }
+  ];
+
+  const parsed = JSON.parse(S.exportJSON(resume));
+  assert.deepEqual(parsed.sections, resume.sections);
+
+  const back = S.importJSON(S.exportJSON(resume));
+  assert.equal(back.ok, true);
+  assert.deepEqual(back.resume.sections, resume.sections);
+});

@@ -9,7 +9,7 @@ var STORAGE_KEY = 'jc.resume';
 
 function emptyResume() {
   return {
-    version: 2,
+    version: 3,
     basics: {
       firstName: '',
       lastName: '',
@@ -25,6 +25,7 @@ function emptyResume() {
     summary: '',
     experience: '',
     customFields: [],
+    sections: { education: [], work: [], project: [] },
     updatedAt: null
   };
 }
