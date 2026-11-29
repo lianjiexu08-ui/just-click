@@ -39,7 +39,7 @@ function remoteUrlsIn(text) {
 }
 
 test('迭代 6：package.json 锁定 playwright 1.63.0，e2e 指向 run.mjs，e2e:ai 仍是旧 AI 脚本', () => {
-  assert.equal(pkg.version, '0.8.0');
+  assert.equal(pkg.version, '0.9.0');
   assert.equal(pkg.devDependencies.playwright, '1.63.0', 'playwright 必须是精确版本，不要 ^');
   assert.equal(pkg.scripts.e2e, 'node tests/e2e/run.mjs');
   assert.equal(pkg.scripts['e2e:ai'], 'node scripts/e2e-ai-test.mjs');

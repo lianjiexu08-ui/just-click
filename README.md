@@ -2,6 +2,35 @@
 
 一键求职填充 Chrome 插件（Manifest V3，零依赖）：填一次简历，在任意 ATS 表单上只点一下。
 
+## 迭代 9 新增（多段经历 + 按模块匹配 + 组件库下拉：国内网申真实可用）
+
+对着国内校招网申（Moka / 北森 / 飞书 / 各国企自建站）补三个结构性缺口：简历只有单层字段、字段没有所属模块、下拉全是组件库而不是原生 `<select>`。借鉴竞品的是「按组件库适配 + 用模块和记录做上下文」的思路，**不搬选择器配置和代码**。
+
+1. **多段经历简历模型（schema v3）**：`jc.resume` 新增 `sections.education[] / work[] / project[]`，每条记录带稳定 `id`，每模块最多 10 条；日期统一 `YYYY-MM`，`end` 允许 `present`（至今）。`migrateResume` 纯函数幂等迁移：v2 的单值 `school / major / degree / 毕业年份` 播种成 `education[0]`，原单值 key 保留为 `education[0].*` 别名，所以已有用户规则、`FIELD_KEY_ALIASES` 与迭代 2–8 的测试都不受影响。options 新增「经历」区（增删、上移/下移、失焦即保存、完整度计入总进度）；迭代 4 的 AI 导入扩展到输出数组模块，预览按「模块 › 第 i 条」分组确认；导出/导入 JSON 含 `sections`，`validateResume` 校验条数上限、日期格式、字段长度。
+2. **按模块分组感知填充**：新增 `lib/sections.js` —— `classifySection(title)` 用中英词典判模块（教育/工作/项目，其余 null），`groupRecords(descriptors)` 按 `sectionTitle / containerSignature / containerOrdinal` 算出 `[{module, index, fields}]`。content 抽取描述符补三个属性：向上最多 6 层找 `legend / h1–h6 / class 含 title/header` 的标题、重复兄弟容器的结构指纹、同类兄弟里的序号。模块组内字段对应记录子字段（如 `education[1].start`），组外字段照旧走现有引擎；优先级不变（用户规则 → 站点/ATS 规则 → 字典，用户规则可指定 `target: "education[*].school"`）。槽位不够只填前 `min(k, n)` 条，报告显示「还有 n−k 条未填：请在页面点『添加』」；报告/预览条目带「教育经历 › 第 2 条 › 学校」路径。
+3. **组件库下拉适配（antd / Element）**：新增 `lib/widgets.js`（适配器是纯数据 `{kind, rootSelector, triggerSelector, searchInputSelector, dropdownSelector, optionSelector, selectedTextSelector}`，覆盖 antd v3、antd v4/v5、Element UI 2、Element Plus，以后加 Moka / 北森 / 飞书只加数据不改驱动）与 `src/content/widget-driver.js`（组件交互只允许出现在这个文件）：trigger 上派发 mousedown/click 打开 → MutationObserver 最多 1500ms 取打开后新出现的可见弹层 → `select-match` 选目标（精确 → 包含 → 同义词组）→ 派发点击 → 回读 `selectedTextSelector` 确认值变了才算成功，失败按 Esc 关闭不留打开的弹层。可搜索下拉（学校/专业这类大列表）先写搜索框再等选项刷新。
+4. **日期字段**：原生 `type=month / type=date` 不再跳过，对应 `start / end` 分别写 `YYYY-MM` / `YYYY-MM-01`（`present` 不写，进待填）；文本型日期框按 placeholder 判断 `YYYY-MM / YYYY/MM / YYYY.MM / YYYY年MM月`（纯函数 `formatDateFor`）。组件日期选择器（ant-picker / el-date-editor）本迭代不填，报告标「需手动」。
+
+### 红线变化（本迭代的关键决策）
+
+组件下拉绕不开模拟点击，所以迭代 3 的「不得模拟点击」从**全面禁止改成白名单内允许**：
+
+- `content.js` 仍禁止 `.click()` / `.submit()` / `requestSubmit()`，现有静态断言保持不动。
+- `widget-driver.js` 只能交互通过 `isSafeInteractionTarget(el, widgetRoot, openedDropdown)` 检查的元素：必须在已识别的组件根节点里，或在它刚打开的弹层里；`button[type=submit]`、`input[type=submit|image]`、`a[href]`、`form` 及其提交按钮一律拒绝。
+- 新增静态断言：只有 `widget-driver.js` 含事件派发代码，且 src 全文没有 `submit` / `requestSubmit` 调用。
+
+### 新增纯逻辑模块（都可单测，不碰 DOM）
+
+| 文件 | 职责 |
+| --- | --- |
+| `lib/sections.js` | `classifySection` / `groupRecords` / `recordPath` / `parseSectionTarget` / `computeSectionShortages` / `sectionFieldValue` / `sectionFlatAliases` 等，content 与单测共用 |
+| `lib/sections-editor.js` | options「经历」区纯逻辑：`addSectionRecord` / `removeSectionRecord` / `moveSectionRecord` / `sectionCompleteness`（稳定 id，上限 10 条） |
+| `lib/widgets.js` | 组件库适配器（纯数据）+ `detectWidget` / `semanticClassName` / `isSafeInteractionTarget`（交互白名单守卫） |
+| `resume-schema.js`（扩展） | `migrateResume`（v2→v3 幂等迁移）/ `validateSections` / `SECTION_ALIASES` / `formatDateFor` / `formatDateForNative` / `isPresentDate` |
+| `field-matcher.js`（扩展） | `buildFillPlan` 接模块分组与槽位提示、`isComponentDatePicker`（组件日期不填） |
+
+`src/content/widget-driver.js` 是唯一允许组件交互的文件（非纯逻辑，走白名单守卫）。E2E 新增 6 个用例：多段经历两个「开始时间」分别填对、1 槽位 2 条只填第 1 条并提示、大标题带「实习」回归不误判、原生日期字段 + 组件日期需手动、antd / element 下拉选中回读 + 无残留弹层 + 提交计数 0。
+
 ## 迭代 8 新增（开放问题 AI 起草：AI 写草稿，人检查后才填入）
 
 表单里的「为什么想加入我们」「还有什么想补充的」这类开放问题不是简历字段，引擎刻意留空。现在填充完成后，popup 会自动扫出页面上的开放问题（全部可见 textarea + 命中语义线索的 input），每题一个「AI 起草」：
@@ -147,10 +176,10 @@ docs/                    验收对照与手动测试步骤
 ## 开发与验证
 
 ```bash
-npm test          # node --test tests/*.test.js（211 条：204 既有 + 7 条 E2E 配置门禁）
+npm test          # node --test tests/*.test.js（333 条，含迭代 9 新增）
 npm run smoke     # 18 个识别场景（含中国五站点表单 + 中文「期望薪资」）
 npm run build     # 校验 + 产出 dist/（含 dist/vendor/pdfjs）
-npm run e2e       # 真 Chromium + 真扩展 + mock ATS 的 6 个端到端用例（会先自动 build）
+npm run e2e       # 真 Chromium + 真扩展 + mock ATS 的 14 个端到端用例（会先自动 build）
 npm run e2e:ai    # 旧的「真实 AI 链路」端到端脚本，需要真实 API Key
 ```
 
