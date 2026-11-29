@@ -113,9 +113,11 @@
     var assignments = [];
     var missing = [];
     var notFound = [];
+    var manual = [];
     var assignmentIndex = Object.create(null);
     var missingIndex = Object.create(null);
     var notFoundIndex = Object.create(null);
+    var manualIndex = Object.create(null);
     var scanned = 0;
 
     for (var i = 0; i < list.length; i++) {
@@ -145,6 +147,7 @@
       var filledItems = ok && Array.isArray(result.filledItems) ? result.filledItems : [];
       var missingItems = ok && Array.isArray(result.missingItems) ? result.missingItems : [];
       var unmatchedItems = ok && Array.isArray(result.unmatchedItems) ? result.unmatchedItems : [];
+      var manualItems = ok && Array.isArray(result.manualItems) ? result.manualItems : [];
       var frameScanned = ok && typeof result.scanned === 'number' && isFinite(result.scanned) ? result.scanned : 0;
       scanned += frameScanned;
 
@@ -216,15 +219,30 @@
         }
         pushFrameLabel(notFoundIndex[unmatched.key], label);
       }
+
+      for (var man = 0; man < manualItems.length; man++) {
+        var manualItem = manualItems[man];
+        if (!isPlainObject(manualItem) || typeof manualItem.key !== 'string' || !manualItem.key) continue;
+        if (!manualIndex[manualItem.key]) {
+          manualIndex[manualItem.key] = {
+            key: manualItem.key,
+            label: typeof manualItem.label === 'string' && manualItem.label ? manualItem.label : manualItem.key,
+            frames: []
+          };
+          manual.push(manualIndex[manualItem.key]);
+        }
+        pushFrameLabel(manualIndex[manualItem.key], label);
+      }
     }
 
     return {
       assignments: assignments,
       missing: missing,
       notFound: notFound,
+      manual: manual,
       frames: outFrames,
       scanned: scanned,
-      empty: assignments.length === 0 && missing.length === 0 && notFound.length === 0
+      empty: assignments.length === 0 && missing.length === 0 && notFound.length === 0 && manual.length === 0
     };
   }
 
