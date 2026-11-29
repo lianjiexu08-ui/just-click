@@ -503,6 +503,34 @@ async function caseSectionSlotShortage() {
   return `unfilled=${shortages[0].unfilled} message=${shortages[0].message}`;
 }
 /**
+ * 迭代 9 回归：页面大标题「2026 暑期实习网申」+ 无小标题的基础表单，
+ * 邮箱 / 手机照常填对；单条教育经历按两行布局时不被拆成两条记录。
+ */
+async function caseSectionBannerRegression() {
+  const { page, tabId, url } = await openMock(PAGES.sectionsBanner);
+  const frames = await fillAllFrames(tabId, url, null, SECTION_RESUME);
+  const main = frames.find((f) => f.frameId === 0);
+  expectTrue(main && main.result && main.result.ok, 'JC_FILL 主 frame 未返回 ok：' + JSON.stringify(main));
+
+  const values = await page.evaluate(readByIds, ['email', 'phone', 'edu_school', 'edu_major', 'edu_start', 'edu_end']);
+  expectEqual(values.email, 'zhangsan@example.com', '大标题带「实习」时邮箱没填对');
+  expectEqual(values.phone, '13800138000', '大标题带「实习」时手机没填对');
+  expectEqual(values.edu_school, '北京大学', '教育经历学校');
+  expectEqual(values.edu_start, '2017-09', '两行布局的第 2 行被当成第 2 条记录');
+  expectEqual(values.edu_end, '2021-06', '两行布局的第 2 行被当成第 2 条记录');
+
+  const shortages = Array.isArray(main.result.sectionNotFilled) ? main.result.sectionNotFilled : [];
+  expectTrue(
+    !shortages.some((s) => s.module === 'work'),
+    '页面没有实习经历区块，不应提示实习经历未填：' + JSON.stringify(shortages)
+  );
+
+  const submitted = await page.evaluate(readSubmitted);
+  expectEqual(submitted, 0, '「提交申请」按钮被点了');
+  await page.close();
+  return `email=${values.email} edu.start=${values.edu_start}`;
+}
+/**
  * 迭代 9 需求 4 用例：原生 type=month/date 不再跳过；
  * 组件日期选择器（ant-picker / el-date-editor）标「需手动」且不写值。
  */
@@ -553,6 +581,7 @@ const CASES = [
   { name: '迭代 8 开放问题：扫描检出 + 按 selector 填入 + 不提交', run: caseOpenQuestionFill },
   { name: '迭代 9 多段经历：两个开始时间分别填对 + 路径', run: caseSections },
   { name: '迭代 9 槽位不足：1 槽位 2 条只填第 1 条并提示', run: caseSectionSlotShortage },
+  { name: '迭代 9 回归：大标题带「实习」时基础字段照常填 + 两行布局不拆记录', run: caseSectionBannerRegression },
   { name: '迭代 9 日期字段：原生 month/date 扫描 + 组件日期选择器需手动不写值', run: caseDateFields }
 ];
 

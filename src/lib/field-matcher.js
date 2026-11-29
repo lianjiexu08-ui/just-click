@@ -829,8 +829,12 @@
         if (parsed) {
           // education[*].school：模块必须对得上，否则不套用这条规则，继续往下猜
           if (parsed.module === module) field = parsed.field;
-        } else {
+        } else if (allowedFields.indexOf(ruleHit.key) !== -1) {
           field = ruleHit.key;
+        } else {
+          // 用户规则明确指向组外字段（如 email）：不在模块词库里瞎猜，
+          // 返回 null 让 buildFillPlan 回落全局路径，由全局识别按这条用户规则处理
+          return null;
         }
         if (field && allowedFields.indexOf(field) !== -1) {
           return {
@@ -1003,6 +1007,12 @@
     return key;
   }
 
+  function sectionRecordCount(sections, module) {
+    if (!isPlainObject(sections)) return 0;
+    var list = sections[module];
+    return Array.isArray(list) ? list.length : 0;
+  }
+
   /**
    * 生成填充计划：识别 + 取值 + 缺失统计（迭代 9：模块组感知）。
    *
@@ -1039,24 +1049,52 @@
     var assignments = [];
     var filledKeys = Object.create(null);
     var missingMap = Object.create(null);
+    // 真正被模块词库认出过字段的组才算「页面槽位」：分组误触发（字段全部回落全局）时不报槽位不足
+    var recognizedGroups = [];
 
     for (var i = 0; i < list.length; i++) {
       var desc = list[i];
       var groupFor = groupOf[i];
+      var sectionHit = null;
       var hit;
       var key;
       var label;
       var value;
 
+      var inGroup = false;
       if (groupFor) {
         hit = detectSectionFieldType(desc, { module: groupFor.module, rules: opts.rules, url: opts.url });
-        if (!hit || hit.confidence < minConfidence) continue;
-        key = groupFor.module + '[' + groupFor.index + '].' + hit.key;
-        label = S.recordPath(groupFor.module, groupFor.index, hit.key);
-        value = S.sectionFieldValue(sections, groupFor.module, groupFor.index, hit.key);
+        if (hit && hit.confidence >= minConfidence) inGroup = true;
+      }
+
+      if (inGroup) {
+        recognizedGroups.push(groupFor);
+        // 只填前 min(k, n) 条：页面槽位比简历记录多时，多出来的槽位保持空白、也不报缺数据
+        if (groupFor.index >= sectionRecordCount(sections, groupFor.module)) continue;
+        sectionHit = { module: groupFor.module, index: groupFor.index, field: hit.key };
       } else {
+        // 组外字段，或进了组但模块词库认不出：回落原来的全局识别，结果不比分组前差
         hit = detectFieldType(desc, opts);
         if (!hit || hit.confidence < minConfidence) continue;
+        var target = S && sections && S.parseSectionTarget ? S.parseSectionTarget(hit.key) : null;
+        if (target) {
+          // 组外字段命中用户规则 education[*].school：没有记录序号可依，落到第 1 条（或规则里写明的那条）
+          var targetIndex = target.index === null ? 0 : target.index;
+          if (targetIndex >= sectionRecordCount(sections, target.module)) continue;
+          sectionHit = { module: target.module, index: targetIndex, field: target.field };
+        } else if (groupFor && S.isSectionAliasKey && S.isSectionAliasKey(hit.key) &&
+                   (groupFor.module !== 'education' || groupFor.index > 0)) {
+          // 第 2 条教育经历里的「学校」回落全局会取到第 1 条的值（v2 别名 school = education[0].school），
+          // 写进去就是错数据，宁可不填
+          continue;
+        }
+      }
+
+      if (sectionHit) {
+        key = sectionHit.module + '[' + sectionHit.index + '].' + sectionHit.field;
+        label = S.recordPath(sectionHit.module, sectionHit.index, sectionHit.field);
+        value = S.sectionFieldValue(sections, sectionHit.module, sectionHit.index, sectionHit.field);
+      } else {
         key = hit.key;
         label = labelForOption(hit.key, opts);
         value = valueForKey(values, hit.key);
@@ -1069,13 +1107,12 @@
       }
 
       filledKeys[key] = true;
-      // 组内填了 education[0].* 后，v2 单值别名 key（school/major/degree/…）也算已填
-      if (groupFor) {
-        var sectionAliases = S.sectionFlatAliases(groupFor.module, groupFor.index, hit.key);
+      // 填了 education[0].* 后，对应的 v2 单值别名 key（school/major/degree/…）也算已填
+      if (sectionHit) {
+        var sectionAliases = S.sectionFlatAliases(sectionHit.module, sectionHit.index, sectionHit.field);
         for (var sa = 0; sa < sectionAliases.length; sa++) filledKeys[sectionAliases[sa]] = true;
-      }
-      // 只有平铺 key 才需要标记别名（组内 key 是记录子字段路径，没有别名）
-      if (!groupFor) {
+      } else {
+        // 只有平铺 key 才需要标记别名（组内 key 是记录子字段路径，没有别名）
         var mAliases = aliasesFor(hit.key);
         for (var ma = 0; ma < mAliases.length; ma++) filledKeys[mAliases[ma]] = true;
       }
@@ -1114,7 +1151,7 @@
 
     var result = { assignments: assignments, missing: missing, notFound: notFound };
     if (S && sections) {
-      var shortages = S.computeSectionShortages(sections, groups);
+      var shortages = S.computeSectionShortages(sections, recognizedGroups);
       if (Array.isArray(shortages) && shortages.length) result.sectionNotFilled = shortages;
     }
     return result;

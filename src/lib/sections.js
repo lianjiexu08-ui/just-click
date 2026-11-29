@@ -133,19 +133,44 @@
    *   工作经历 / 实习经历 / Work Experience / Employment → work
    *   项目经历 / Projects → project
    * 其余返回 null。检查顺序固定，保证同样输入永远得到同样结果。
+   *
+   * 判定刻意保守（避免页面大标题「2026 暑期实习网申」「项目经理岗位申请」「工作意向」误触发）：
+   *   - 中文只认完整词组，不认「工作 / 实习 / 项目」这类单词；
+   *   - 英文按整词匹配（\bprojects\b 不会命中 project manager）；
+   *   - 标题过长（归一化后 > MAX_TITLE_LENGTH）视为页面标题 / 说明文字，不分类。
    */
+  var MAX_TITLE_LENGTH = 24;
+
   var SECTION_TOKENS = {
-    education: ['education', '教育经历', '教育背景'],
-    work: ['workexperience', 'employment', 'workhistory', '工作经历', '实习经历', '工作', '实习'],
-    project: ['project', '项目经历', '项目']
+    education: ['教育经历', '教育背景'],
+    work: ['工作经历', '实习经历'],
+    project: ['项目经历', '项目经验']
   };
+
+  var SECTION_EN_PATTERNS = {
+    education: [/\beducation(al)?(\s+(background|history|experience))?\b/i],
+    work: [/\bwork\s+experience\b/i, /\bwork\s+history\b/i, /\bemployment(\s+history)?\b/i, /\binternships?\s+experience\b/i],
+    project: [/\bprojects\b/i, /\bproject\s+experience\b/i]
+  };
+
+  function matchesEnglish(title, patterns) {
+    for (var i = 0; i < patterns.length; i++) {
+      if (patterns[i].test(title)) return true;
+    }
+    return false;
+  }
 
   function classifySection(title) {
     var norm = normalizeTitle(title);
-    if (!norm) return null;
-    if (containsAny(norm, SECTION_TOKENS.education)) return 'education';
-    if (containsAny(norm, SECTION_TOKENS.work)) return 'work';
-    if (containsAny(norm, SECTION_TOKENS.project)) return 'project';
+    if (!norm || norm.length > MAX_TITLE_LENGTH) return null;
+    var raw = String(title);
+    var order = SECTION_MODULES;
+    for (var i = 0; i < order.length; i++) {
+      var module = order[i];
+      if (containsAny(norm, SECTION_TOKENS[module]) || matchesEnglish(raw, SECTION_EN_PATTERNS[module])) {
+        return module;
+      }
+    }
     return null;
   }
 
@@ -236,6 +261,12 @@
     return out;
   }
 
+  /** key 是否是 v2 单值别名（school / major / degree / …，取值来自 education[0]） */
+  function isSectionAliasKey(key) {
+    if (typeof key !== 'string' || !key) return false;
+    return Object.prototype.hasOwnProperty.call(sectionAliasTable(), key);
+  }
+
   /** 报告 / 预览里的路径：教育经历 › 第 2 条 › 学校 */
   function recordPath(module, index, field) {
     return sectionModuleLabel(module) + ' › 第 ' + (index + 1) + ' 条 › ' + sectionFieldLabel(module, field);
@@ -316,6 +347,7 @@
     SECTION_MODULES: SECTION_MODULES,
     SECTION_FIELDS: sectionFields(),
     SECTION_FIELD_LABELS: SECTION_FIELD_LABELS,
+    MAX_TITLE_LENGTH: MAX_TITLE_LENGTH,
     fieldsForModule: fieldsForModule,
     normalizeTitle: normalizeTitle,
     classifySection: classifySection,
@@ -324,6 +356,7 @@
     sectionModuleLabel: sectionModuleLabel,
     sectionFieldLabel: sectionFieldLabel,
     sectionFlatAliases: sectionFlatAliases,
+    isSectionAliasKey: isSectionAliasKey,
     recordPath: recordPath,
     parseSectionTarget: parseSectionTarget,
     computeSectionShortages: computeSectionShortages

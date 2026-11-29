@@ -268,3 +268,105 @@ test('buildFillPlan：组内填了 education[0].* 后，v2 单值别名不再报
   );
   assert.deepEqual(plan.notFound, [], 'school/major 已通过组内填入，不能再报未匹配：' + JSON.stringify(plan.notFound));
 });
+
+/* ------------------------------------------------------------ 分组误触发防护（评审返工） */
+
+test('classifySection：页面大标题 / 宽泛词不误判为模块', () => {
+  assert.equal(S.classifySection('2026 暑期实习网申'), null);
+  assert.equal(S.classifySection('项目经理岗位申请'), null);
+  assert.equal(S.classifySection('工作意向'), null);
+  assert.equal(S.classifySection('期望工作城市'), null);
+  assert.equal(S.classifySection('Project Manager Application'), null);
+  assert.equal(S.classifySection('实习'), null, '单字词「实习」不算模块');
+  assert.equal(S.classifySection('项目'), null, '单字词「项目」不算模块');
+  assert.equal(
+    S.classifySection('欢迎投递本公司 2026 届校园招聘，请如实填写教育经历与实习经历等信息'),
+    null,
+    '过长的说明文字不当模块标题'
+  );
+});
+
+test('buildFillPlan：进了组但模块词库认不出的字段回落全局，基础字段照常填对且不报槽位不足', () => {
+  const resume = sectionResume();
+  // 模拟基础信息区没有自己的小标题、被分到了模块里（最坏情况）
+  const descriptors = [
+    desc({ sectionTitle: '实习经历', labelText: '邮箱', type: 'email' }),
+    desc({ sectionTitle: '实习经历', labelText: '手机号码', type: 'tel' })
+  ];
+  const values = { email: 'zhangsan@example.com', phone: '13800138000' };
+  const plan = M.buildFillPlan(descriptors, values, { sections: resume.sections, fieldKeys: ['email', 'phone'] });
+  const byKey = {};
+  for (const a of plan.assignments) byKey[a.key] = a.value;
+  assert.equal(byKey.email, 'zhangsan@example.com');
+  assert.equal(byKey.phone, '13800138000');
+  assert.deepEqual(plan.notFound, []);
+  assert.equal(plan.sectionNotFilled, undefined, '没有任何字段被模块词库认出时不算页面槽位');
+});
+
+test('buildFillPlan：页面大标题带「实习」时基础字段与改动前结果一致', () => {
+  const resume = sectionResume();
+  const descriptors = [
+    desc({ sectionTitle: '2026 暑期实习网申', labelText: '邮箱', type: 'email' }),
+    desc({ sectionTitle: '项目经理岗位申请', labelText: '手机号码', type: 'tel' })
+  ];
+  const values = { email: 'zhangsan@example.com', phone: '13800138000' };
+  const before = M.buildFillPlan(descriptors, values, { fieldKeys: ['email', 'phone'] });
+  const after = M.buildFillPlan(descriptors, values, { sections: resume.sections, fieldKeys: ['email', 'phone'] });
+  assert.deepEqual(
+    after.assignments.map((a) => [a.key, a.value]),
+    before.assignments.map((a) => [a.key, a.value])
+  );
+  assert.equal(after.assignments.length, 2);
+});
+
+test('buildFillPlan：页面槽位多于简历记录时，多出的槽位不填也不报缺数据', () => {
+  const resume = sectionResume();
+  const descriptors = [1, 2, 3].map((n) =>
+    desc({ sectionTitle: '教育经历', containerSignature: 'sig', containerOrdinal: n, labelText: '学校' })
+  );
+  const plan = M.buildFillPlan(descriptors, {}, { sections: resume.sections });
+  assert.deepEqual(plan.assignments.map((a) => [a.key, a.value]), [
+    ['education[0].school', '北京大学'],
+    ['education[1].school', '清华大学']
+  ]);
+  assert.deepEqual(plan.missing, []);
+  assert.equal(plan.sectionNotFilled, undefined);
+});
+
+test('buildFillPlan：组内字段命中指向组外 key 的用户规则时，按用户规则走全局', () => {
+  const resume = sectionResume();
+  const rule = Rules.createRule({
+    match: { attrs: ['label'], pattern: '联系邮箱', matchType: 'contains' },
+    target: 'email'
+  });
+  const descriptors = [desc({ sectionTitle: '教育经历', labelText: '联系邮箱' })];
+  const plan = M.buildFillPlan(descriptors, { email: 'a@b.cn' }, { sections: resume.sections, rules: [rule] });
+  assert.equal(plan.assignments.length, 1);
+  assert.equal(plan.assignments[0].key, 'email');
+  assert.equal(plan.assignments[0].value, 'a@b.cn');
+  assert.equal(plan.assignments[0].source, 'user-rule');
+});
+
+test('buildFillPlan：组外字段命中 education[*].school 用户规则，落到第 1 条记录', () => {
+  const resume = sectionResume();
+  const rule = Rules.createRule({
+    match: { attrs: ['label'], pattern: '毕业学校全称', matchType: 'contains' },
+    target: 'education[*].school'
+  });
+  const descriptors = [desc({ labelText: '毕业学校全称' })];
+  const plan = M.buildFillPlan(descriptors, {}, { sections: resume.sections, rules: [rule] });
+  assert.equal(plan.assignments.length, 1);
+  assert.equal(plan.assignments[0].key, 'education[0].school');
+  assert.equal(plan.assignments[0].value, '北京大学');
+  assert.equal(plan.assignments[0].label, '教育经历 › 第 1 条 › 学校');
+});
+
+test('buildFillPlan：回落全局时不把 education[0] 的别名值写进其它模块 / 第 2 条记录', () => {
+  const resume = sectionResume();
+  const descriptors = [
+    desc({ sectionTitle: '实习经历', containerSignature: 'w', containerOrdinal: 1, labelText: '公司名称' }),
+    desc({ sectionTitle: '实习经历', containerSignature: 'w', containerOrdinal: 1, labelText: '毕业学校' })
+  ];
+  const plan = M.buildFillPlan(descriptors, { school: '北京大学' }, { sections: resume.sections });
+  assert.deepEqual(plan.assignments.map((a) => [a.key, a.value]), [['work[0].company', '字节跳动']]);
+});

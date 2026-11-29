@@ -77,5 +77,6 @@ export const PAGES = {
   iframe: 'iframe-page.html',
   sections: 'sections-mock.html',
   sectionsSingle: 'sections-single-mock.html',
+  sectionsBanner: 'sections-banner-mock.html',
   datefields: 'date-fields-mock.html'
 };

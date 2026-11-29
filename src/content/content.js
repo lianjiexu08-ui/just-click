@@ -172,20 +172,59 @@
     return '';
   }
 
-  /** 向上最多 6 层祖先，每层之前找最近的标题文本（sectionTitle） */
+  /** 「第 1 段」「#2」「1」这类记录序号小标题：本身不代表模块，可继续向上找模块标题 */
+  var RECORD_ORDINAL_HEADING_RE = /^(第\s*[0-9一二三四五六七八九十]+\s*(条|段|个|项)?|#?\s*[0-9]+|no\.?\s*[0-9]+)$/i;
+
+  function classifyTitle(text) {
+    var api = window.JC;
+    return api && typeof api.classifySection === 'function' ? api.classifySection(text) : null;
+  }
+
+  /**
+   * 向上最多 6 层祖先，每层之前找最近的标题文本（sectionTitle）。
+   * 保守：遇到第一个标题就停（不会越过「基本信息」这类非模块标题去找页面大标题），
+   * 只有记录序号小标题（第 1 段 / #2）才继续向上找模块标题。
+   */
   function sectionTitleFor(el) {
     var node = el.parentElement;
     var hops = 0;
+    var fallback = '';
     while (node && hops < 6) {
       var title = sectionHeadingTextNear(node);
-      if (title) return title;
+      if (title) {
+        if (classifyTitle(title)) return title;
+        if (!RECORD_ORDINAL_HEADING_RE.test(title.trim())) return fallback || title;
+        if (!fallback) fallback = title;
+      }
       node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
       hops++;
     }
-    return '';
+    return fallback;
   }
 
-  /** 容器结构指纹：子控件的 tag/type 序列（跳过 hidden/按钮/文件/复选/单选） */
+  /**
+   * 单个控件在结构指纹里的标签：tag:type:label（label 去掉数字，避免「学校 1」「学校 2」不同）。
+   * 带上 label 是为了区分「真正重复的记录卡片」和「布局上恰好控件数相同的行」——
+   * 例如教育经历里一行放（学校, 专业）、下一行放（开始, 结束），控件类型一样但 label 不同，
+   * 不能被当成第 1 / 第 2 条记录，否则第 2 行会取第 2 条记录的数据写错。
+   */
+  var signatureLabelCache = null;
+
+  function controlSignatureLabel(control) {
+    if (signatureLabelCache && signatureLabelCache.has(control)) return signatureLabelCache.get(control);
+    var text = '';
+    try {
+      text = labelTextFor(control) || control.getAttribute('placeholder') || control.getAttribute('aria-label') || '';
+    } catch (e) {
+      void e;
+      text = '';
+    }
+    var norm = String(text).toLowerCase().replace(/[0-9\s\u00a0:：*＊()（）]+/g, '').slice(0, 24);
+    if (signatureLabelCache) signatureLabelCache.set(control, norm);
+    return norm;
+  }
+
+  /** 容器结构指纹：子控件的 tag/type/label 序列（跳过 hidden/按钮/文件/复选/单选） */
   function controlsSignature(container) {
     if (!container || typeof container.querySelectorAll !== 'function') return '';
     var controls = container.querySelectorAll('input, select, textarea');
@@ -195,7 +234,7 @@
       var tag = (control.tagName || '').toLowerCase();
       var type = String((control.getAttribute && control.getAttribute('type')) || '').toLowerCase();
       if (tag === 'input' && SIGNATURE_SKIP_TYPES[type]) continue;
-      parts.push(tag + ':' + type);
+      parts.push(tag + ':' + type + ':' + controlSignatureLabel(control));
     }
     return parts.join('|');
   }
@@ -315,6 +354,8 @@
       }
     }
 
+    // 结构指纹的 label 缓存只在本次收集内有效（不跨消息缓存元素信息）
+    signatureLabelCache = typeof WeakMap === 'function' ? new WeakMap() : null;
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i];
       if (!entry || !entry.el) continue;
@@ -330,6 +371,7 @@
       });
       descriptors.push(desc);
     }
+    signatureLabelCache = null;
     return { fillables: fillables, descriptors: descriptors };
   }
 

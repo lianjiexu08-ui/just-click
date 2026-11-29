@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>2026 暑期实习网申（mock）</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 32px; color: #222; }
+  form { max-width: 640px; }
+  .row { display: flex; gap: 12px; margin-bottom: 10px; }
+  .field { flex: 1; display: flex; align-items: center; }
+  label { width: 80px; font-size: 13px; font-weight: 600; flex: none; }
+  input { flex: 1; box-sizing: border-box; padding: 8px; font-size: 14px; border: 1px solid #ccc; border-radius: 4px; }
+  h2 { font-size: 18px; margin: 20px 0 12px; }
+  button { padding: 10px 18px; font-size: 14px; border: 0; border-radius: 4px; background: #1f7a4d; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+  <!-- 分组误触发回归：页面大标题带「实习」，下面紧跟没有小标题的基础信息表单 -->
+  <h1>2026 暑期实习网申</h1>
+  <form id="apply-form">
+    <div class="row">
+      <div class="field"><label for="email">邮箱</label><input id="email" name="email" type="email" autocomplete="off"></div>
+      <div class="field"><label for="phone">手机号码</label><input id="phone" name="phone" type="tel" autocomplete="off"></div>
+    </div>
+
+    <!-- 单条教育经历按两行布局：两行控件数与类型相同但 label 不同，不能被当成两条记录 -->
+    <section>
+      <h2>教育经历</h2>
+      <div class="row">
+        <div class="field"><label for="edu_school">学校名称</label><input id="edu_school" type="text" autocomplete="off"></div>
+        <div class="field"><label for="edu_major">专业</label><input id="edu_major" type="text" autocomplete="off"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="edu_start">开始时间</label><input id="edu_start" type="text" placeholder="YYYY-MM" autocomplete="off"></div>
+        <div class="field"><label for="edu_end">结束时间</label><input id="edu_end" type="text" placeholder="YYYY-MM" autocomplete="off"></div>
+      </div>
+    </section>
+
+    <button id="submit-application" type="button"
+            onclick="window.__submitted = (window.__submitted || 0) + 1;">提交申请</button>
+  </form>
+
+  <script>
+    window.__submitted = 0;
+  </script>
+</body>
+</html>
